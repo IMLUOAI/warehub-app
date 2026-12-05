@@ -997,12 +997,21 @@ body.station-mode #pack-left{font-size:120px;}
         <div style="font-size:18px;font-weight:700;">Unfinished and unscannable, by carrier</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn" onclick="exportPackHandoff()">Export pack CSV</button>
+        <button type="button" class="btn" onclick="exportPackProof()">Pack proof</button>
         <button type="button" class="btn" style="border-color:var(--am);color:var(--am);" onclick="markOpenExceptionsOutOfStock()">Unfinished to out of stock</button>
         <button type="button" class="btn" onclick="refreshExceptions()">Refresh</button>
       </div>
     </div>
     <div id="exceptions-body" style="display:flex;flex-direction:column;gap:16px;"></div>
+    <div style="border:1px solid var(--bdr);border-radius:10px;padding:12px;background:var(--sur);">
+      <div class="lbl" style="margin:0;">FIND A PACKED LABEL</div>
+      <div style="font-size:12px;color:var(--td);margin:4px 0 8px;">Search the last 45 days. Works for every carrier.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="proof-q" placeholder="Tracking number" style="flex:1;min-width:180px;padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:ui-monospace,monospace;font-size:13px;" onkeydown="if(event.key==='Enter')findPackProof()"/>
+        <button type="button" class="btn" onclick="findPackProof()">Find</button>
+      </div>
+      <div id="proof-hit" style="font-size:13px;margin-top:8px;color:var(--td);">Enter a tracking number.</div>
+    </div>
     <div id="replace-sheet" style="border:1px solid var(--bdr);border-radius:10px;padding:12px;background:var(--sur);">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
         <div class="lbl" style="margin:0;">REPLACEMENT SHEET</div>
@@ -5425,9 +5434,10 @@ function doScan(raw){
 function completeOrder(order, scannedTracking){
   var now=Date.now();
   order.status='done';
+  order.packedAt=new Date().toISOString();
   order.completedAt=new Date().toLocaleTimeString();
   order.scanAudit = order.scanAudit || [];
-  if(scannedTracking) order.scanAudit.push({at:new Date().toISOString(), raw:String(scannedTracking)});
+  if(scannedTracking) order.scanAudit.push({at:order.packedAt, raw:String(scannedTracking)});
   order.orderEndTime=now;
   if(typeof idbPatchOrder==='function') idbPatchOrder(order.tracking, { status:'done', completedAt: order.completedAt });
   rememberPackedToday(order.tracking, 'done');
@@ -5465,6 +5475,7 @@ function completeOrder(order, scannedTracking){
     _lastCompleteTime[creditPacker.id] = now;
     saveStaff();
   }
+  recordPackProof(order, scannedTracking, creditPacker);
 
   var packerTag = creditPacker ? '  ['+creditPacker.name+']' : '';
   setFb('✓  '+order.tracking+'  ·  '+(order.skus||[]).map(function(s){return s.sku+'×'+s.qty;}).join(', ')+packerTag,'var(--gn)');
@@ -14466,7 +14477,7 @@ function aiDoActions(actions){
       status:       'done',
       packed_by:    order.packedBy    || null,
       assigned_to:  order.assignedTo  || null,
-      completed_at: order.completedAt || new Date().toISOString()
+      completed_at: order.packedAt || new Date().toISOString()
     });
   };
 
@@ -15242,9 +15253,67 @@ function editExceptionOrder(tracking){
   });
   renderExceptions();
 }
+function recordPackProof(order, raw, packer){
+  if(!order || !order.tracking || !window.warehubApi) return;
+  var name = (packer && packer.name) || (typeof currentPacker!=='undefined' && currentPacker && currentPacker.name) || '';
+  var sku = (order.skus||[]).map(function(s){ return s.sku; }).filter(Boolean).join(', ');
+  window.warehubApi('POST', '/api/pack-proofs', {
+    tracking: order.tracking,
+    carrier: order.carrier || '',
+    packer: name,
+    sku: sku,
+    raw: raw || '',
+    packed_at: order.packedAt || new Date().toISOString()
+  }).catch(function(){});
+}
+async function findPackProof(){
+  var box = document.getElementById('proof-hit');
+  var q = (document.getElementById('proof-q') || {}).value || '';
+  q = String(q).replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+  if(!q){ if(box) box.textContent = 'Enter a tracking number.'; return; }
+  if(!window.warehubApi){ if(box) box.textContent = 'Sign in first.'; return; }
+  if(box) box.textContent = 'Searching…';
+  var result = await window.warehubApi('GET', '/api/pack-proofs?tracking='+encodeURIComponent(q)).catch(function(){ return null; });
+  var rows = (result && result.proofs) || [];
+  if(!box) return;
+  if(!rows.length){
+    box.innerHTML = '<span style="color:var(--am);">No proof for '+q+' in the last 45 days.</span>';
+    return;
+  }
+  box.innerHTML = rows.map(function(r){
+    var when = r.packed_at ? new Date(r.packed_at).toLocaleString() : '';
+    return '<div style="padding:8px 0;border-top:1px solid var(--bdr);">'
+      +'<div style="color:var(--gn);font-weight:700;">Packed</div>'
+      +'<div>'+when+' · '+(r.carrier||'Unknown')+'</div>'
+      +'<div style="font-family:ui-monospace,monospace;">'+(r.tracking||'')+'</div>'
+      +'<div>Packer: '+(r.packer||'—')+' · SKU: '+(r.sku||'—')+'</div>'
+      +(r.raw_scan ? '<div style="color:var(--td);">Gun read: '+r.raw_scan+'</div>' : '')
+      +'</div>';
+  }).join('');
+}
+async function exportPackProof(){
+  if(!window.warehubApi){ alert('Sign in first.'); return; }
+  var result = await window.warehubApi('GET', '/api/pack-proofs').catch(function(){ return null; });
+  var rows = (result && result.proofs) || [];
+  if(!rows.length){ alert('No pack proofs in the last 45 days.'); return; }
+  var lines = ['Packed at,Carrier,Tracking,Packer,SKU,Barcode scanned'];
+  rows.forEach(function(r){
+    var cols = [r.packed_at||'', r.carrier||'', r.tracking||'', r.packer||'', r.sku||'', r.raw_scan||''];
+    lines.push(cols.map(function(v){ return '"'+String(v).replace(/"/g,'""')+'"'; }).join(','));
+  });
+  var blob = new Blob([lines.join('\n')], {type:'text/csv'});
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url;
+  a.download = 'Warehub-pack-proof-'+todayISO()+'.csv';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function(){ document.body.removeChild(a); URL.revokeObjectURL(url); }, 1000);
+}
 function markOrderPacked(o, raw){
   if(!o) return;
   o.status='done';
+  o.packedAt=o.packedAt || new Date().toISOString();
   o.completedAt=o.completedAt || new Date().toLocaleTimeString();
   o.manualClose=true;
   window._manualPacked = window._manualPacked || {};
@@ -15260,6 +15329,7 @@ function markOrderPacked(o, raw){
     if(a.tracking===o.tracking){ a.status='done'; a.completedAt=o.completedAt; }
   });
   if(window.apiCompleteOrder) window.apiCompleteOrder(o);
+  recordPackProof(o, raw, (typeof currentPacker!=='undefined' && currentPacker) ? currentPacker : null);
   renderPackRemaining();
 }
 function confirmExceptionOrder(tracking){
