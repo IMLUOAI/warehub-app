@@ -1029,7 +1029,7 @@ body.station-mode #pack-left{font-size:120px;}
       "></div>
       <div style="font-size:28px;margin-bottom:8px;">📦</div>
       <div style="color:var(--cy);font-size:13px;margin-bottom:4px;">Drop PDF here or click to browse</div>
-      <div style="color:var(--td);font-size:10px;">GOFO · FedEx · UPS · USPS · SWIFT · SpeedX · Uniuni</div>
+      <div style="color:var(--td);font-size:10px;">GOFO · FedEx · UPS · USPS · SWIFT · SpeedX · Uniuni · YANWEN</div>
       <div id="pmsg"></div>
       <div id="sync-status" style="font-size:10px;color:var(--td);margin-top:4px;"></div>
     </div>
@@ -1481,7 +1481,8 @@ var CR = {
   USPS:   {c:'#00ff88', t:function(s){return /^9[0-9]\d{18,22}$/.test(s)||/^\d{20,22}$/.test(s)||/^70\d{14}$/.test(s);}},
   SWIFT:  {c:'#eab308', t:function(s){return /^SW/i.test(s);}},
   SpeedX: {c:'#ff3d5a', t:function(s){return /^(SPX|SDX)/i.test(s);}},
-  Uniuni: {c:'#ffb300', display:'Uniuni', t:function(s){return /^(UUS|YWE\d)/i.test(s);}},
+  Uniuni: {c:'#ffb300', display:'Uniuni', t:function(s){return /^UUS/i.test(s);}},
+  Yanwen: {c:'#f97316', display:'YANWEN', t:function(s){return /^YWE\d/i.test(s);}},
   LSO:    {c:'#fb923c', t:function(s){return /^(LSO|1L[0-9])/i.test(s);}},
   OnTrac: {c:'#38bdf8', t:function(s){return /^[CD]\d{14}$/.test(s);}},
   Amazon: {c:'#f59e0b', t:function(s){return /^(TBA|1DS)/i.test(s);}},
@@ -1564,7 +1565,7 @@ function whExtractTrackingCandidates(rawText){
 
   addRegex(compact, /(1Z[A-Z0-9]{14,18})/gi, 'UPS', 0.98);
   addRegex(compact.replace(/^[ILO]Z/,'1Z'), /(1Z[A-Z0-9]{14,18})/gi, 'UPS', 0.9);
-  addRegex(compact, /(YWE\d{10,17})/gi, 'Uniuni', 0.98);
+  addRegex(compact, /(YWE\d{10,17})/gi, 'YANWEN', 0.98);
   addRegex(compact, /(UUS[A-Z0-9]{10,22})/gi, 'Uniuni', 0.94);
   addRegex(compact, /(GFUS[A-Z0-9]{10,22})/gi, 'GOFO', 0.98);
   addRegex(compact, /(SPX[A-Z0-9]{6,22})/gi, 'SpeedX', 0.96);
@@ -3994,7 +3995,7 @@ async function printSkuSort(){
   // Step 1: bucket orders by carrier
   var carrierBuckets={};    // { carrierName: { sku: [order,...] } }
   withImg.forEach(function(o){
-    var car = o.carrier || 'UNKNOWN';
+    var car = (/^YWE\d/i.test(o.tracking||'') ? 'YANWEN' : (o.carrier || 'UNKNOWN'));
     if(!carrierBuckets[car]) carrierBuckets[car]={};
     var skuList=[]; var seen={};
     (o.skus&&o.skus.length?o.skus:[{sku:'UNKNOWN'}]).forEach(function(s){
