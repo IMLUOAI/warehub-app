@@ -14917,8 +14917,17 @@ function aiDoActions(actions){
   window.loadOwnerMail = async function(){
     var box = document.getElementById('owner-mail');
     if(!box || !window.warehubApi) return;
+    var me = '';
+    try { me = String(window.Clerk.user.primaryEmailAddress.emailAddress || '').toLowerCase(); } catch(e) {}
+    var mine = me.endsWith('@wareplatform.com');
     var result = await window.warehubApi('GET', '/api/owner-mail').catch(function(){ return null; });
-    if(!result || !result.accounts) return;
+    if(!result || !result.accounts){
+      if(!mine) return;
+      box.style.display = 'block';
+      var status = document.getElementById('owner-mail-status');
+      if(status) status.textContent = (result && result.error) || 'This login cannot send yet. Deploy the worker, and set NOTIFY_EMAIL to '+me+'.';
+      return;
+    }
     box.style.display = 'block';
     var fromEl = document.getElementById('owner-mail-from');
     if(fromEl) fromEl.textContent = 'From '+result.from+'. Only signed-up accounts. 30 at a time.';
