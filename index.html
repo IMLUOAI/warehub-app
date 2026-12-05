@@ -15276,20 +15276,35 @@ async function findPackProof(){
   var result = await window.warehubApi('GET', '/api/pack-proofs?tracking='+encodeURIComponent(q)).catch(function(){ return null; });
   var rows = (result && result.proofs) || [];
   if(!box) return;
-  if(!rows.length){
-    box.innerHTML = '<span style="color:var(--am);">No proof for '+q+' in the last 45 days.</span>';
+  if(rows.length){
+    box.innerHTML = rows.map(function(r){
+      var when = r.packed_at ? new Date(r.packed_at).toLocaleString() : '';
+      return '<div style="padding:8px 0;border-top:1px solid var(--bdr);">'
+        +'<div style="color:var(--gn);font-weight:700;">Packed</div>'
+        +'<div>'+when+' · '+(r.carrier||'Unknown')+'</div>'
+        +'<div style="font-family:ui-monospace,monospace;">'+(r.tracking||'')+'</div>'
+        +'<div>Packer: '+(r.packer||'—')+' · SKU: '+(r.sku||'—')+'</div>'
+        +(r.raw_scan ? '<div style="color:var(--td);">Gun read: '+r.raw_scan+'</div>' : '')
+        +'</div>';
+    }).join('');
     return;
   }
-  box.innerHTML = rows.map(function(r){
-    var when = r.packed_at ? new Date(r.packed_at).toLocaleString() : '';
-    return '<div style="padding:8px 0;border-top:1px solid var(--bdr);">'
-      +'<div style="color:var(--gn);font-weight:700;">Packed</div>'
-      +'<div>'+when+' · '+(r.carrier||'Unknown')+'</div>'
-      +'<div style="font-family:ui-monospace,monospace;">'+(r.tracking||'')+'</div>'
-      +'<div>Packer: '+(r.packer||'—')+' · SKU: '+(r.sku||'—')+'</div>'
-      +(r.raw_scan ? '<div style="color:var(--td);">Gun read: '+r.raw_scan+'</div>' : '')
-      +'</div>';
-  }).join('');
+  var looked = await window.warehubApi('GET', '/api/orders/lookup?tracking='+encodeURIComponent(q)).catch(function(){ return null; });
+  var order = looked && looked.order;
+  if(!order){
+    box.innerHTML = '<span style="color:var(--am);">Not found. A proof row is saved only when a label is packed after this update. Yesterday was not copied back.</span>';
+    return;
+  }
+  var imported = order.imported_at ? new Date(order.imported_at).toLocaleString() : 'unknown time';
+  var packed = order.status==='done';
+  var whenDone = order.completed_at || '';
+  box.innerHTML = '<div style="padding:8px 0;border-top:1px solid var(--bdr);">'
+    +'<div style="color:'+(packed?'var(--gn)':'var(--am)')+';font-weight:700;">'+(packed?'Packed earlier':'Imported, not marked packed')+'</div>'
+    +'<div>Imported '+imported+(whenDone?' · done '+whenDone:'')+'</div>'
+    +'<div>'+(order.carrier||'Unknown')+'</div>'
+    +'<div style="font-family:ui-monospace,monospace;">'+(order.tracking||'')+'</div>'
+    +'<div style="color:var(--td);">This is the order record. The 45-day proof row starts with the next pack.</div>'
+    +'</div>';
 }
 async function exportPackProof(){
   if(!window.warehubApi){ alert('Sign in first.'); return; }

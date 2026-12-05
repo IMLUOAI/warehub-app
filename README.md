@@ -38,21 +38,24 @@ If these three ever get out of sync between the marketing site, `billing.html`, 
 
 ---
 
-## 📋 Tabs Overview (in-app)
+## 📋 Tabs
+
+The daily bar is **Import**, **Packers**, **Pack Station**, and **Exceptions**. Everything else is under **More**.
 
 | Tab | Purpose |
 |-----|---------|
-| **Import** | Drag & drop PDF from Lingxing OMP. Auto-detects carrier, tracking, SKU, shelf location across 11 carriers using a multi-tier extraction chain (see **Tracking Number Extraction** below), with a targeted OCR fallback for labels whose tracking number is a flattened image rather than real text. Shows `X/N labels parsed`; any page that still can't be identified lands in the **Missing Labels** panel (sorted by SKU, so identical items group together) with its rendered image, ready to print and handle manually — nothing is ever silently dropped. |
-| **Packers** | Add/remove staff. Auto-syncs via Worker API (D1). Print CR80 ID cards. Auto-assign orders. Print pick lists. |
-| **Pack Station** | Scan gun workflow — scan packer barcode to clock in/out. Single-item orders complete in 1 scan. Multi-item orders require SKU verification. Supports simultaneous multi-packer operation with per-packer order attribution. As soon as a label scans (or an already-completed order is re-scanned), a large SKU + real shelf-location callout appears so packers can see at a glance what to grab and where, without squinting at small text. |
-| **Dashboard** | Live KPIs, shift progress, packer leaderboard, carrier breakdown, orders table. |
-| **📊 Stats** | Productivity chart — packages/speed per packer, active status, timesheet, clock-in log. Optional Excel snapshot export. Visible to owner/managers; not intended to feel like packer surveillance. |
-| **Floor Display** | Big-screen view for a wall-mounted monitor — live rack map with large, distance-legible text, a **🎯 Pick Queue** panel cross-referencing every pending order's SKUs against real tracked inventory locations (grouped by location, not staging shelf), and a recent-completions ticker. |
-| **📦 Returns** | Scan return packages. Log carrier, type, condition, SKU, restock location, pile assignment, photos. Manager alert on damaged/counterfeit items. Every logged entry is editable in place afterward, with inventory correctly reconciled (old contribution removed, new one applied) rather than just changing the display. Restocking a SKU to a location actually adds it to tracked inventory. |
-| **📥 Receiving** | Dedicated tab for logging brand-new incoming stock — separate from Returns (which restocks previously-sold items). Fast SKU → Location → Quantity scanning built for many boxes in a row, with a persisted log (survives refresh), today/total stats, and Excel export. Assigns real shelf locations and deducts nothing (this is stock coming *in*). |
-| **🚗 Vehicle** | Trip log — driver, license plate, Google Maps destination, odometer, departure/return time, notes. |
-| **🗺 Rack Map** | Interactive SVG warehouse layout with configurable zones. Each zone can be laid out via drag (move/resize, now with a maximum-size cap so a zone can't be dragged into swallowing the whole canvas, 20px snap-to-grid with a visible grid overlay in edit mode, and a ↺ reset-to-natural-size button) or via exact numeric X/Y/Width/Height fields in Configure Layout for precise, repeatable control. Spot text size scales per zone so sparse zones get much larger text than dense ones. Each zone shows a large vertical warehouse-sign-style side label. Click a spot to see its contents; SKU search highlights every matching location. **📥 RECEIVE STOCK** links to the Receiving tab. Duplicate zone prefixes are blocked at save time (this used to silently generate colliding spot IDs). Location labels print in landscape with a real barcode. |
-| **📤 FBA Outbound** | End-of-day manager form — FBA Shipment ID, FC destination, carrier + tracking to FC, boxes, units, box dims, weight per box, dynamic per-SKU rows. Submitting a shipment deducts each SKU's quantity from tracked inventory; editing reconciles old vs. new correctly; deleting restores what was deducted. CSV export + reprint queue. |
+| **Import** | Drop a carrier PDF. Reads tracking, carrier, SKU, and shelf. A page with no tracking goes to Missing Labels with its image. Nothing is dropped silently. |
+| **Packers** | Add and remove staff. The list is stored on that account. Print a badge. |
+| **Pack Station** | Scan the packer badge, then the label, then each item. The screen shows how many are left today, plus yesterday's unfinished labels. Pickup order ranks carriers by how many packages are still open and how soon the truck arrives. |
+| **Exceptions** | Unfinished and unscannable labels, grouped by carrier. Confirm a packed label, move leftovers to out of stock, or look up a pack proof. |
+| **More → Dashboard** | Today's orders, who is packing, and the carrier split. |
+| **More → Locations** | Search a bin or a SKU. Import an inventory sheet. Learned SKU / FNSKU pairs live here. |
+| **More → Receiving** | Log stock that just arrived. It syncs to the account, so another signed-in device can search those SKUs. |
+| **More → Returns** | Log a return and restock it. |
+| **More → Vehicle** | Trip log. |
+| **More → FBA Outbound** | Amazon shipment log. |
+
+Stats, the live Excel connection, the floor display, and the rack-map editor are not in the app. A company logo uploaded in Company Info shows in the header and on the pack sign-in.
 
 An internal "Dev Panel" tab (service config reference, API keys, changelog) previously existed but has been **removed from the shipped app** — it was static HTML shipped to every visitor regardless of login state, which exposed internal config publicly. Keep that kind of reference material in a private doc instead of in `index.html`.
 
@@ -63,10 +66,10 @@ An internal "Dev Panel" tab (service config reference, API keys, changelog) prev
 This is the most intricate, hard-won part of the codebase, rebuilt several times against real label data after earlier approaches turned out to be wrong in non-obvious ways. Worth understanding before touching it again.
 
 **The chain, in order, per label page during import:**
-1. **Direct text-pattern matching** (`matchTracking()`) — carrier-specific patterns against the PDF's actual text layer: UPS `1Z...`, GOFO `GFUS...`, SpeedX `SPX.../SDX...`, USPS `9-prefix + 20–22 digits`, Uniuni's real `YWE` + 14-digit format (confirmed against real batch data — not every Uniuni-style label is a synthetic ID), and an explicit `TRK#`-adjacent 12-digit match for FedEx.
-2. **FedEx barcode-row, position-based** — FedEx labels print a barcode row like `9632 0804 0 (000 000 0000) 0 00 8776 2012 6920`. The leading ~22 digits are a **static account/facility prefix shared by every label from that account** — confirmed directly: many genuinely different real packages were all extracting to the identical fake "tracking number" because an earlier version matched that shared prefix instead of the real one. The real, unique number is always the **last 12 digits** of the row, regardless of what the leading digits happen to be (they vary by region — don't match by prefix pattern, ever).
-3. **OCR rescue** (`ensureTesseract()`, Tesseract.js loaded on demand) — runs *only* on pages where step 1–2 found essentially nothing (1–6 words of text, matching the confirmed signature of flattened-image labels like some UPS Ground Saver / USPS-hybrid PDFs where the entire label — including the tracking number — is a picture, not text). Searches the rendered image for a `1Z...` (UPS) or `YWE...` (Uniuni) pattern. This never runs on pages that already parsed via text, so normal batch speed is unaffected. When it succeeds, the order is flagged `_ocrRescued: true` so the print flow knows to overlay a large, readable SKU/location banner on top of that specific label (its own printed text is often tiny).
-4. **Missing Labels, honestly** — if nothing above finds a real tracking number, the page is *not* given a fake ID pretending to be scannable (an earlier version did exactly this, mislabeling real UPS/FedEx packages as "Uniuni" based on a blind "tall page" guess — removed). It goes to the Missing Labels panel with its rendered image and captured text tokens, for manual handling. This is the actual safety net: no label is ever silently lost, but not everything can be auto-recognized either, and pretending otherwise is worse than an honest miss.
+1. **Direct text-pattern matching** (`matchTracking()`) — UPS `1Z...`, GOFO `GFUS...`, SpeedX `SPX...` / `SDX...`, USPS, YANWEN `YWE...` or `UUS...`, and the FedEx number printed next to `TRK#`.
+2. **FedEx barcode-row** — the unique number is the 12 digits at `TRK#`, not the long shared barcode prefix and not the form code beside it.
+3. **OCR rescue** — only when the page has almost no text. It looks for a real tracking number. It does not invent one.
+4. **Missing Labels** — a page that still has no tracking is shown with its image. It is not given a fake tracking number.
 
 **Scan-gun matching (Pack Station) is a separate concern from import extraction** — the scanner may output extra encoded data around the real tracking number (other GS1 Application Identifiers, service codes) that a naive substring check can miss. `whExtractTrackingCandidates()` / `whExtractBestTracking()` (credited to an external Codex-authored contribution, reviewed and merged after verifying the regex logic directly) scores every plausible carrier-shaped candidate found in the raw scan, plus a position-based "last 12 digits" candidate for FedEx specifically, and checks *all* of them against real stored order tracking numbers — not just the single top-scored guess — before falling back to a not-found error.
 
@@ -112,7 +115,7 @@ If FedEx or UPS scanning issues resurface, the fastest path to a real diagnosis 
 - **Dashboard:** dash.cloudflare.com
 - **Worker name:** `warehub-worker`
 - **Custom domain:** `https://api.wareplatform.com`
-- **Key endpoints:** `/api/ai` (AI proxy) · `/api/orders` · `/api/orders/lookup` (used by Out-of-Stock; raw scanned string, server-side `LIKE` fallback) · `/api/returns` · `/api/vehicle/trips` · `/api/settings` (generic flexible JSON store — also used for `rack_config` and `rack_inventory`, the rack layout and tracked-inventory data) · `/api/events` · `/api/insights` · `/api/packers` · `/api/packers/sync` · `/api/tenants/register` · `/api/billing/checkout` · `/api/billing/webhook` · `/api/billing/status`
+- **Key endpoints:** `/api/orders` · `/api/orders/lookup` · `/api/pack-proofs` (45 days) · `/api/receiving` · `/api/returns` · `/api/fba` · `/api/vehicle/trips` · `/api/settings` · `/api/packers` · `/api/tenants/register` · `/api/billing/checkout` · `/api/billing/webhook` · `/api/billing/status`
 - **Secrets:** `ANTHROPIC_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `CLERK_SECRET_KEY` (Worker-side only — never in the browser)
 - **D1 binding:** `DB` → `warehub-db`
 - **KV binding:** `WAREHUB_KV`
@@ -121,7 +124,7 @@ If FedEx or UPS scanning issues resurface, the fastest path to a real diagnosis 
 
 ### Clerk (Auth)
 - **Dashboard:** dashboard.clerk.com
-- **Status:** Development instance — upgrade to production before scaling
+- **Status:** Production instance on `login.wareplatform.com`
 - **Secret:** `CLERK_SECRET_KEY` (Worker only)
 
 ### Stripe (Billing)
@@ -150,10 +153,8 @@ If FedEx or UPS scanning issues resurface, the fastest path to a real diagnosis 
 - **Developer portal:** developer.fedex.com
 - Uses FedEx Track API v1, called directly from the browser. Use production (not sandbox) credentials — sandbox blocks CORS.
 
-### Lingxing ERP / OMP
-- **URL:** omp.xlms.com/wms/outbound/parcel
-- **Integration:** Export labels as PDF → drag into Import tab
-- **Status:** A tighter, direct pull-from-Lingxing integration was explored but is blocked — Lingxing declined to grant the needed API permission. PDF export → Import tab remains the supported path; WareHub's own tracked inventory (Rack Map, Receiving, Returns, FBA) is the source of truth going forward rather than relying on Lingxing for stock data.
+### Lingxing
+Not connected. Labels arrive as a PDF dropped on Import. There is no Lingxing button.
 
 ---
 
@@ -167,7 +168,7 @@ If FedEx or UPS scanning issues resurface, the fastest path to a real diagnosis 
 | USPS | `92–98...` / Certified `70...` / 20–22 digit | |
 | SpeedX | `SPX...` / `SDX...` | |
 | SWIFT | `SWF...` / `SW+digits` | |
-| Uniuni | `YWE` + 14 digits (real format, confirmed against actual batch data) or `UUS...` when only the word "UNIUNI" is confirmed present in the text | Never assigned as a guess based on page shape alone — that produced real mislabeling and has been removed |
+| YANWEN | `YWE...` or `UUS...` | Printed under a YANWEN divider. There is no Uniuni divider. |
 | LSO | `LSO...` / `1L...` | |
 | OnTrac | `C/D + 14 digits` | |
 | Amazon | `TBA...` / `1DS...` | |
@@ -206,9 +207,9 @@ Label prints use `@page { size: 4in 6in; margin: 0 }` (or `6in 4in` for location
 
 | Order type | Scan flow |
 |---|---|
-| Single item | Scan shipping label → ✅ done (1 scan) |
-| Multi-item | Scan shipping label → scan each SKU barcode → ✅ done |
-| Multi-packer | Each packer logs in with their own ID card → orders attributed by `assignedTo` |
+| Every label | Scan the shipping label, then scan each item. One SKU still needs that item scan. Two different SKUs each need their own scan. |
+| Already packed | Scanning it again shows who finished it. It does not pack it a second time. |
+| Pack proof | Each pack is stored for 45 days: tracking, carrier, packer, time, and the barcode the gun read. Exceptions → Find a packed label. |
 
 On a successful scan (or a re-scan of an already-completed order), a large SKU + real shelf-location callout appears in the main display area, sourced from tracked inventory data rather than the order's own staging shelf field.
 
@@ -250,8 +251,9 @@ Dual-write model: every write lands in `localStorage` immediately, then syncs to
 |------|---------|--------------|
 | Orders, Returns, Vehicle trips, Settings, Insights | Cloudflare D1 via Worker API | ✅ |
 | Rack layout (`rack_config`) & tracked inventory (`rack_inventory`) | Stored via `/api/settings` (generic JSON blob) | ✅ |
-| FBA Outbound records | `localStorage` (`fbaRecords`/`fbaSaveLocal`) | ❌ per browser — not yet synced to the backend |
-| Receiving log | `localStorage` | ❌ per browser |
+| Receiving log | Cloudflare D1 via `/api/receiving` | ✅ |
+| FBA Outbound | Cloudflare D1 via `/api/fba` | ✅ |
+| Pack proof | Cloudflare D1 via `/api/pack-proofs`, deleted after 45 days | ✅ |
 | Packers & managers | D1 API (+ legacy KV path) | ✅ |
 | Language preference | `localStorage` | ❌ per device, intentionally (personal preference) |
 | Everything above, offline | localStorage | ❌ per browser until next sync |

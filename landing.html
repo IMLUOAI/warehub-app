@@ -185,12 +185,11 @@ footer{background:var(--text);color:rgba(255,255,255,0.6);padding:48px 5% 32px;}
     <div>
       <div class="hero-badge">Label sorting for sellers and small fulfillment teams</div>
       <h1>Sort label PDFs.<br/><span>Pack by scan.</span></h1>
-      <p>Upload a UPS, FedEx, or USPS label PDF. Warehub groups pages into carrier print stacks, holds unreadable pages for manual print, and shows the SKU and shelf when the pack station scans the label.</p>
+      <p>Upload the morning label PDF. Warehub splits it into carrier stacks, holds unreadable pages, and at the pack station matches the scan to the SKU. Every pack is kept for 45 days so a missing box can be looked up.</p>
       <div class="hero-actions">
         <a href="https://app.wareplatform.com" class="btn-primary">Start 14-day trial</a>
         <a href="#how" class="btn-secondary">See how it works</a>
       </div>
-      <p style="margin-top:18px;font-size:0.95rem;color:var(--muted);max-width:480px;">Also on the Amazon Appstore. Search for Warehub. The browser app stays at app.wareplatform.com.</p>
     </div>
     <div class="hero-visual">
       <div class="hero-visual-header">
@@ -213,7 +212,9 @@ footer{background:var(--text);color:rgba(255,255,255,0.6);padding:48px 5% 32px;}
       <div class="logo-pill">UPS</div>
       <div class="logo-pill">FedEx</div>
       <div class="logo-pill">USPS</div>
-      <div class="logo-pill">FBA box-label PDF</div>
+      <div class="logo-pill">GOFO</div>
+      <div class="logo-pill">SpeedX</div>
+      <div class="logo-pill">YANWEN</div>
     </div>
   </div>
 </div>
@@ -233,17 +234,17 @@ footer{background:var(--text);color:rgba(255,255,255,0.6);padding:48px 5% 32px;}
     <div class="feature-card">
       <div class="feature-icon">2</div>
       <h3>Print by carrier</h3>
-      <p>Pages are grouped into UPS, FedEx, and USPS stacks. A page that cannot be read is kept in Missing Labels with its image so it can be printed by hand.</p>
+      <p>Pages are grouped into UPS, FedEx, USPS, GOFO, SpeedX, SWIFT, and YANWEN stacks. A page that cannot be read stays in Missing Labels with its image.</p>
     </div>
     <div class="feature-card">
       <div class="feature-icon">3</div>
       <h3>Pack by scan</h3>
-      <p>The pack station scan matches the label barcode to that page and shows the SKU and shelf from the label. A scan that matches two orders is rejected instead of completing the wrong one.</p>
+      <p>Scan the label, then scan each item. The station shows the SKU and how many labels are left, including yesterday's unfinished ones.</p>
     </div>
     <div class="feature-card">
       <div class="feature-icon">4</div>
-      <h3>Account data</h3>
-      <p>Sign-in is per account. Batches and pack records stay with that account. Export or delete a batch from the app. Details are in the privacy policy.</p>
+      <h3>Proof of the pack</h3>
+      <p>Each packed label is stored for 45 days with the carrier, the packer, and the time. Find it later by tracking number. Records stay on that account.</p>
     </div>
   </div>
 </section>
@@ -265,7 +266,7 @@ footer{background:var(--text);color:rgba(255,255,255,0.6);padding:48px 5% 32px;}
   <div class="section-header">
     <div class="section-tag">Pricing</div>
     <h2>Same prices on this page and in the app</h2>
-    <p>14-day trial. Cancel any time from billing. Confirm the no-card trial in Stripe before advertising it on the Appstore.</p>
+    <p>14-day trial. Cancel any time from billing.</p>
   </div>
   <div class="pricing-grid">
     <div class="plan">
@@ -275,7 +276,7 @@ footer{background:var(--text);color:rgba(255,255,255,0.6);padding:48px 5% 32px;}
       <ul class="plan-features">
         <li>UPS, FedEx, and USPS label PDFs</li>
         <li>Missing-label queue</li>
-        <li>Pack station scan</li>
+        <li>Pack station scan and 45-day pack proof</li>
         <li>Email support</li>
       </ul>
       <a href="https://app.wareplatform.com/billing.html" class="plan-btn outline">Choose Basic</a>
@@ -301,7 +302,6 @@ footer{background:var(--text);color:rgba(255,255,255,0.6);padding:48px 5% 32px;}
       <ul class="plan-features">
         <li>Everything in Starter</li>
         <li>Unlimited packer accounts</li>
-        <li>Location list from label shelves</li>
         <li>Email support</li>
       </ul>
       <a href="https://app.wareplatform.com/billing.html" class="plan-btn outline">Choose Pro</a>
@@ -311,7 +311,7 @@ footer{background:var(--text);color:rgba(255,255,255,0.6);padding:48px 5% 32px;}
 
 <section class="cta-banner">
   <h2>Sort the morning label PDF before the team clocks in</h2>
-  <p>Trial the live app, then compare a scanned label to the SKU on screen. You can also get Warehub on the Amazon Appstore.</p>
+  <p>Trial the live app, then compare a scanned label to the SKU on screen.</p>
   <a href="https://app.wareplatform.com" class="btn-white">Open the app</a>
 </section>
 
@@ -320,7 +320,7 @@ footer{background:var(--text);color:rgba(255,255,255,0.6);padding:48px 5% 32px;}
     <div class="footer-top">
       <div class="footer-brand">
         <div class="nav-logo">Warehub</div>
-        <p>Browser tool for sorting carrier label PDFs and packing by scan. Also on the Amazon Appstore. Not an Amazon service.</p>
+        <p>Browser tool for sorting carrier label PDFs and packing by scan. Not a carrier, and not an Amazon service.</p>
       </div>
       <div class="footer-col">
         <h4>Product</h4>
@@ -334,7 +334,9 @@ footer{background:var(--text);color:rgba(255,255,255,0.6);padding:48px 5% 32px;}
         <a href="#features">UPS</a>
         <a href="#features">FedEx</a>
         <a href="#features">USPS</a>
-        <a href="#features">FBA box-label PDF</a>
+        <a href="#features">GOFO</a>
+        <a href="#features">SpeedX</a>
+        <a href="#features">YANWEN</a>
       </div>
       <div class="footer-col">
         <h4>Company</h4>
