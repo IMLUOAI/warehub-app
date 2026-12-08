@@ -1819,8 +1819,26 @@ function pickupStoreKey(){
   try { uid = (window._clerkUser && window._clerkUser.id) || localStorage.getItem('warehub_active_user') || 'local'; } catch(e){}
   return 'warehub_pickup:'+uid;
 }
+function packCarrierName(name){
+  var n = String(name||'').trim();
+  if(/^uniuni$/i.test(n) || /^yanwen$/i.test(n)) return 'YANWEN';
+  return n || 'Unknown';
+}
 function loadPickupTimes(){
-  try { return JSON.parse(localStorage.getItem(pickupStoreKey()) || '{}'); } catch(e){ return {}; }
+  var map = {};
+  try { map = JSON.parse(localStorage.getItem(pickupStoreKey()) || '{}') || {}; } catch(e){ map = {}; }
+  var next = {};
+  var changed = false;
+  Object.keys(map).forEach(function(k){
+    var name = packCarrierName(k);
+    if(name !== k) changed = true;
+    if(next[name] == null) next[name] = map[k];
+  });
+  if(changed){
+    try { localStorage.setItem(pickupStoreKey(), JSON.stringify(next)); } catch(e){}
+    if(typeof window.apiSaveSettings === 'function') window.apiSaveSettings({ pickup_times: next }).catch(function(){});
+  }
+  return next;
 }
 function savePickupTimes(map){
   try { localStorage.setItem(pickupStoreKey(), JSON.stringify(map)); } catch(e){}
@@ -1868,7 +1886,7 @@ function renderPickupOrder(){
   var counts = {};
   todaysImportedOrders().forEach(function(o){
     if(!o || o.status==='done' || o.status==='oos') return;
-    var name = o.carrier || 'Unknown';
+    var name = packCarrierName(o.carrier || 'Unknown');
     counts[name] = (counts[name] || 0) + 1;
   });
   Object.keys(times).forEach(function(name){ if(counts[name] == null) counts[name] = 0; });
@@ -6634,7 +6652,7 @@ function renderQueue(){
 
 
   html+=pending.map(function(o){
-    var col=cc(o.carrier);
+    var col=cc(packCarrierName(o.carrier));
     var assignedP=o.assignedTo?packers.find(function(p){return p.id===o.assignedTo;}):null;
     var isFedEx = o.carrier && o.carrier.toLowerCase().indexOf('fedex')>=0;
     var fdxSt = isFedEx ? (_fedexStatus[o.tracking]||null) : null;
@@ -6651,7 +6669,7 @@ function renderQueue(){
     return '<div class="qrow pending" style="border-left:3px solid '+col+';">'
       +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">'
         +'<div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px;">'
-          +'<span class="bdg" style="color:'+col+';border-color:'+col+';font-size:8px;">'+o.carrier+'</span>'
+          +'<span class="bdg" style="color:'+col+';border-color:'+col+';font-size:8px;">'+packCarrierName(o.carrier)+'</span>'
           +(o.carried?'<span style="font-size:7px;padding:1px 5px;border:1px solid var(--am);color:var(--am);border-radius:2px;margin-left:4px;">FROM '+(o.importedOn||'EARLIER')+'</span>':'')
           +fdxBadge
         +'</div>'
