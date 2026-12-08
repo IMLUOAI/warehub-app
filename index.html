@@ -624,6 +624,7 @@ body.station-mode #pack-left{font-size:120px;}
                 padding:5px 6px;font-size:10.5px;font-family:inherit;border-radius:4px;outline:none;cursor:pointer;
               ">
                 <option value="en">English</option>
+                <option value="zh-CN">简体中文</option>
                 <option value="zh">繁體中文</option>
                 <option value="es">Español</option>
               </select>
@@ -979,9 +980,9 @@ body.station-mode #pack-left{font-size:120px;}
     <button class="tab on" data-view="import" onclick="gv('import')" data-i18n="nav_import">Import</button>
     <button class="tab" data-view="manager" onclick="gv('manager')" data-i18n="nav_packers">Packers</button>
     <button class="tab" data-view="pack" onclick="gv('pack')" data-i18n="nav_pack">Pack Station</button>
-    <button class="tab" data-view="exceptions" onclick="gv('exceptions')">Exceptions</button>
+    <button class="tab" data-view="exceptions" onclick="gv('exceptions')" data-i18n="nav_exceptions">Exceptions</button>
     <div class="more-wrap">
-      <button class="tab" id="more-tab" data-view="more" type="button" onclick="gv('more')">More</button>
+      <button class="tab" id="more-tab" data-view="more" type="button" onclick="gv('more')" data-i18n="nav_more">More</button>
     </div>
   </div>
 </div>
@@ -1232,7 +1233,7 @@ body.station-mode #pack-left{font-size:120px;}
         <div id="scan-row">
           <div id="scan-mode-lbl" style="font-size:9px;letter-spacing:2px;color:var(--td);white-space:nowrap;flex-shrink:0;">SCAN →</div>
           <input id="scan-in" placeholder="Scan shipping label to begin…" data-i18n-placeholder="pack_scan_placeholder" autocomplete="off" onkeydown="mainScanKeyHandler(event)"/>
-          <button id="station-mode-btn" class="btn" onclick="toggleStationMode()">Station mode</button><button id="station-exit" class="btn" style="display:none;position:fixed;top:10px;right:10px;z-index:50;" onclick="toggleStationMode()">Exit station</button><div id="scan-fb">ready…</div>
+          <button id="station-mode-btn" class="btn" onclick="toggleStationMode()" data-i18n="pack_station_mode">Station mode</button><button id="station-exit" class="btn" style="display:none;position:fixed;top:10px;right:10px;z-index:50;" onclick="toggleStationMode()" data-i18n="pack_exit_station">Exit station</button><div id="scan-fb">ready…</div>
         </div>
         <div id="pack-remaining">
           <div id="pack-left">—</div>
@@ -1798,17 +1799,20 @@ function renderPackRemaining(){
   leftEl.textContent = total ? String(left) : '—';
   leftEl.style.color = left ? 'var(--am)' : 'var(--gn)';
   var lbl = document.getElementById('pack-left-lbl');
-  if(lbl){ lbl.textContent = left ? 'LEFT' : 'CLEAR'; lbl.style.color = leftEl.style.color; }
+  if(lbl){ lbl.textContent = left ? (_currentLang==='zh-CN'?'剩余':'LEFT') : (_currentLang==='zh-CN'?'已清空':'CLEAR'); lbl.style.color = leftEl.style.color; }
   var split = document.getElementById('pack-split');
   var carriedOpen = dayOrders.filter(function(o){ return o.carried && o.status!=='done' && o.status!=='oos'; }).length;
   var todayCount = dayOrders.filter(function(o){ return !o.carried; }).length;
-  if(split) split.textContent = done+' finished · '+todayCount+' today'+(carriedOpen ? ' · '+carriedOpen+' left from yesterday' : '')+(oosCount ? ' · '+oosCount+' out of stock' : '');
+  if(split){
+    if(_currentLang==='zh-CN') split.textContent = done+' 已完成 · 今日 '+todayCount+(carriedOpen?' · 昨日剩余 '+carriedOpen:'')+(oosCount?' · 缺货 '+oosCount:'');
+    else split.textContent = done+' finished · '+todayCount+' today'+(carriedOpen ? ' · '+carriedOpen+' left from yesterday' : '')+(oosCount ? ' · '+oosCount+' out of stock' : '');
+  }
   var bar = document.getElementById('pack-bar');
   if(bar) bar.style.width = (total ? Math.round((done+oosCount)/total*100) : 0)+'%';
   var pace = document.getElementById('pack-pace');
   if(!pace) return;
-  if(!total){ pace.textContent = 'No labels imported today'; return; }
-  if(!left){ pace.textContent = 'This batch is finished'; return; }
+  if(!total){ pace.textContent = _currentLang==='zh-CN' ? '今天还没有导入面单' : 'No labels imported today'; return; }
+  if(!left){ pace.textContent = _currentLang==='zh-CN' ? '这批已经打完' : 'This batch is finished'; return; }
   var start = window._shiftStart || null;
   (packers||[]).forEach(function(p){
     if(p.online && p.loginTime && (!start || p.loginTime < start)) start = p.loginTime;
@@ -1817,7 +1821,9 @@ function renderPackRemaining(){
   window._shiftStart = start;
   var elapsed = Math.max(0, (Date.now()-start)/3600000);
   var leftHours = Math.max(0.25, 8-elapsed);
-  pace.textContent = 'Need '+Math.ceil(left/leftHours)+' per hour for the rest of the 8-hour shift';
+  pace.textContent = _currentLang==='zh-CN'
+    ? ('剩余工时每小时需完成 '+Math.ceil(left/leftHours)+' 件')
+    : ('Need '+Math.ceil(left/leftHours)+' per hour for the rest of the 8-hour shift');
   renderPickupOrder();
 }
 function pickupStoreKey(){
@@ -1874,12 +1880,13 @@ function minutesUntilPickup(hhmm, now){
   return Math.round((when.getTime() - now.getTime()) / 60000);
 }
 function formatMins(mins){
-  if(mins == null) return 'no time';
-  if(mins <= 0) return Math.abs(mins) + ' min late';
-  if(mins < 60) return mins + ' min';
+  var zh = _currentLang==='zh-CN';
+  if(mins == null) return zh ? '未设时间' : 'no time';
+  if(mins <= 0) return Math.abs(mins) + (zh ? ' 分钟已过点' : ' min late');
+  if(mins < 60) return mins + (zh ? ' 分钟' : ' min');
   var h = Math.floor(mins / 60);
   var m = mins % 60;
-  return h + 'h ' + m + 'm';
+  return zh ? (h+' 小时 '+m+' 分钟') : (h + 'h ' + m + 'm');
 }
 function escPickup(s){
   return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&'+'quot;');
@@ -1915,22 +1922,24 @@ function renderPickupOrder(){
     return b.open - a.open;
   });
   if(nowEl){
-    if(!rows.length) nowEl.textContent = 'No open labels yet. Add a carrier and its pickup time.';
-    else if(rows[0].mins == null) nowEl.textContent = 'Set a pickup time. Until then, the biggest pile is listed first.';
-    else if(rows[0].mins <= 0) nowEl.textContent = rows[0].name + ' is first. The truck is already late, and ' + rows[0].open + ' packages are still open.';
-    else nowEl.textContent = 'Pack ' + rows[0].name + ' first. ' + rows[0].open + ' left, truck in ' + formatMins(rows[0].mins) + '.';
+    var zh = _currentLang==='zh-CN';
+    if(!rows.length) nowEl.textContent = zh ? '还没有未完成的面单。先添加承运商和取件时间。' : 'No open labels yet. Add a carrier and its pickup time.';
+    else if(rows[0].mins == null) nowEl.textContent = zh ? '请设置取件时间。未设置前，件数最多的承运商排在前面。' : 'Set a pickup time. Until then, the biggest pile is listed first.';
+    else if(rows[0].mins <= 0) nowEl.textContent = zh ? (rows[0].name+' 优先。货车已过点，还有 '+rows[0].open+' 件未完成。') : (rows[0].name + ' is first. The truck is already late, and ' + rows[0].open + ' packages are still open.');
+    else nowEl.textContent = zh ? ('先打 '+rows[0].name+'。还剩 '+rows[0].open+' 件，货车 '+formatMins(rows[0].mins)+' 后到。') : ('Pack ' + rows[0].name + ' first. ' + rows[0].open + ' left, truck in ' + formatMins(rows[0].mins) + '.');
     nowEl.style.color = rows[0] && rows[0].mins != null && rows[0].mins <= 30 ? 'var(--am)' : 'var(--tx)';
   }
   host.innerHTML = rows.map(function(r, i){
     var late = r.mins != null && r.mins <= 0;
     var soon = r.mins != null && r.mins > 0 && r.mins <= 45;
     var color = late ? 'var(--rd)' : (i === 0 && r.mins != null ? 'var(--am)' : 'var(--tx)');
-    var tag = i === 0 && r.mins != null ? (late ? 'LATE' : 'FIRST') : (soon ? 'SOON' : '');
+    var zh = _currentLang==='zh-CN';
+    var tag = i === 0 && r.mins != null ? (late ? (zh?'已过点':'LATE') : (zh?'优先':'FIRST')) : (soon ? (zh?'即将到':'SOON') : '');
     return '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--bdr);">'
       + '<div style="width:22px;font-weight:800;color:'+color+';">'+(i+1)+'</div>'
       + '<div style="flex:1;min-width:0;">'
       + '<div style="font-weight:700;color:'+color+';">'+escPickup(r.name)+(tag ? ' · '+tag : '')+'</div>'
-      + '<div style="font-size:11px;color:var(--td);">'+r.open+' left'+(r.mins==null ? '' : ' · '+formatMins(r.mins))+'</div>'
+      + '<div style="font-size:11px;color:var(--td);">'+(zh?('剩余 '+r.open):(r.open+' left'))+(r.mins==null ? '' : ' · '+formatMins(r.mins))+'</div>'
       + '</div>'
       + '<input type="time" data-carrier="'+escPickup(r.name)+'" value="'+(r.time||'')+'" onchange="setPickupTime(this.getAttribute(\'data-carrier\'), this.value)" style="padding:6px 8px;font-size:12px;border-radius:6px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>'
       + '</div>';
@@ -1998,22 +2007,11 @@ function dzSetParsingGlow(isParsing){
   el.classList.toggle('idle', !isParsing);
 }
 
-// ══════════════════════════════════════════════════════════════════
-//  i18n — language support (English / Traditional Chinese / Spanish)
-//  Personal preference, stored per-device in localStorage (not synced
-//  across devices — this is a per-person choice, not shared warehouse
-//  config like the rack layout).
-//
-//  Coverage note: this is a starting foundation covering the main
-//  navigation and Pack Station (the screen floor staff use constantly).
-//  Extending coverage to Returns, Vehicle, Rack Map, FBA, and the various
-//  modals is a much larger follow-up effort — add more keys to each
-//  language object below, then a matching data-i18n attribute (or t('key')
-//  call in JS) wherever that text is rendered.
-// ══════════════════════════════════════════════════════════════════
+//  i18n — English, Simplified Chinese, Traditional Chinese, Spanish.
+//  The choice is stored on this device only.
 var I18N = {
   en: {
-    nav_import: 'Import', nav_packers: 'Packers', nav_pack: 'Pack Station',
+    nav_import: 'Import', nav_packers: 'Packers', nav_pack: 'Pack Station', nav_more: 'More', nav_exceptions: 'Exceptions',
     nav_dash: 'Dashboard', nav_stats: 'Stats', nav_locations: 'Locations', nav_floor: 'Locations',
     nav_returns: 'Returns', nav_receiving: 'Receiving', nav_vehicle: 'Vehicle', nav_rackmap: 'Locations',
     nav_fba: 'FBA Outbound',
@@ -2024,20 +2022,58 @@ var I18N = {
     pack_scan_step1: 'SCAN LABEL',
     pack_scan_placeholder: 'Scan shipping label to begin…',
     pack_scan_sku_placeholder: 'Scan SKU barcode…',
+    pack_scan_item: 'Scan item SKU or FNSKU',
+    pack_item_arrow: 'ITEM →',
+    pack_scan_each: 'Different items. Scan each SKU or FNSKU.',
+    pack_scan_repeat: 'Scan this item again until the count is done. SKU or FNSKU.',
+    pack_scan_one: 'Label matched. Scan the item SKU or FNSKU.',
+    pack_other_screen: 'Packed on another screen. Scan the next label.',
+    pack_station_mode: 'Station mode',
+    pack_exit_station: 'Exit station',
     pack_done_today: 'done today'
   },
+  'zh-CN': {
+    nav_import: '导入', nav_packers: '打包员', nav_pack: '打包站', nav_more: '更多', nav_exceptions: '异常',
+    nav_dash: '仪表板', nav_stats: '统计', nav_locations: '库位', nav_floor: '库位',
+    nav_returns: '退货', nav_receiving: '收货', nav_vehicle: '车辆', nav_rackmap: '库位',
+    nav_fba: 'FBA 出库',
+
+    pack_title: '打包站',
+    pack_out_of_stock: '⚠ 缺货',
+    pack_switch_packer: '切换打包员',
+    pack_scan_step1: '扫描面单',
+    pack_scan_placeholder: '扫描快递面单开始…',
+    pack_scan_sku_placeholder: '扫描 SKU 条码…',
+    pack_scan_item: '扫描商品 SKU 或 FNSKU',
+    pack_item_arrow: '商品 →',
+    pack_scan_each: '不同商品。请逐个扫描 SKU 或 FNSKU。',
+    pack_scan_repeat: '请重复扫描这个商品，直到数量扫完。可用 SKU 或 FNSKU。',
+    pack_scan_one: '面单已匹配。请扫描商品 SKU 或 FNSKU。',
+    pack_other_screen: '这单已在另一台屏幕打包。请扫描下一张面单。',
+    pack_station_mode: '工位模式',
+    pack_exit_station: '退出工位',
+    pack_done_today: '今日已完成'
+  },
   zh: {
-    nav_import: '匯入', nav_packers: '打包員', nav_pack: '打包站',
+    nav_import: '匯入', nav_packers: '打包員', nav_pack: '打包站', nav_more: '更多', nav_exceptions: '異常',
     nav_dash: '儀表板', nav_stats: '統計', nav_locations: '庫位', nav_floor: '庫位',
     nav_returns: '退貨', nav_receiving: '收貨', nav_vehicle: '車輛', nav_rackmap: '庫位',
     nav_fba: 'FBA 出貨',
 
-    pack_title: '打包站 — 兩步驟驗證',
+    pack_title: '打包站',
     pack_out_of_stock: '⚠ 缺貨',
     pack_switch_packer: '切換打包員',
     pack_scan_step1: '掃描標籤',
     pack_scan_placeholder: '掃描出貨標籤以開始…',
     pack_scan_sku_placeholder: '掃描 SKU 條碼…',
+    pack_scan_item: '掃描商品 SKU 或 FNSKU',
+    pack_item_arrow: '商品 →',
+    pack_scan_each: '不同商品。請逐個掃描 SKU 或 FNSKU。',
+    pack_scan_repeat: '請重複掃描這個商品，直到數量掃完。可用 SKU 或 FNSKU。',
+    pack_scan_one: '標籤已匹配。請掃描商品 SKU 或 FNSKU。',
+    pack_other_screen: '這單已在另一台螢幕打包。請掃描下一張標籤。',
+    pack_station_mode: '工位模式',
+    pack_exit_station: '離開工位',
     pack_done_today: '今日已完成'
   },
   es: {
@@ -2063,6 +2099,7 @@ var _currentLang = (function(){
 // Looks up a key in the current language, falling back to English, then
 // to the raw key itself if truly missing everywhere (so an un-translated
 // string is at least visible/debuggable rather than blank).
+function ui(en, zh){ return _currentLang==='zh-CN' ? zh : en; }
 function t(key){
   var dict = I18N[_currentLang] || I18N.en;
   return dict[key] || I18N.en[key] || key;
@@ -2073,6 +2110,7 @@ function i18nSetLang(lang){
   _currentLang = lang;
   try{ localStorage.setItem('warehub_lang', lang); }catch(e){}
   applyTranslations();
+  if(typeof watchSimplified==='function') watchSimplified();
   var sel = document.getElementById('lang-select');
   if(sel) sel.value = lang;
 }
@@ -2082,11 +2120,159 @@ function i18nSetLang(lang){
 // view re-renders new elements).
 function applyTranslations(){
   document.querySelectorAll('[data-i18n]').forEach(function(el){
-    el.textContent = t(el.getAttribute('data-i18n'));
+    var text = t(el.getAttribute('data-i18n'));
+    var replaced = false;
+    for(var i=0;i<el.childNodes.length;i++){
+      var n = el.childNodes[i];
+      if(n.nodeType===3 && n.textContent.trim()){
+        n.textContent = text;
+        replaced = true;
+        break;
+      }
+    }
+    if(!replaced && !el.children.length) el.textContent = text;
   });
   document.querySelectorAll('[data-i18n-placeholder]').forEach(function(el){
     el.setAttribute('placeholder', t(el.getAttribute('data-i18n-placeholder')));
   });
+  var stationBtn = document.getElementById('station-mode-btn');
+  if(stationBtn && typeof document.body.classList !== 'undefined'){
+    stationBtn.textContent = document.body.classList.contains('station-mode') ? t('pack_exit_station') : t('pack_station_mode');
+  }
+  if(typeof watchSimplified==='function') watchSimplified();
+}
+
+var ZH_PHRASE = {
+  'Account':'账户','Team':'团队','API Access':'接口','Company Info':'公司信息','Billing & Plan':'账单与套餐','Sign out':'退出登录',
+  'Shown on every exported report (CSV & Excel).':'显示在每一份导出的报表上。',
+  'COMPANY NAME':'公司名称','ADDRESS':'地址','PHONE':'电话','LOGO':'标志','Remove logo':'移除标志','Cancel':'取消','Save':'保存',
+  'INVITE SOMEONE':'邀请成员','Packer':'打包员','Manager':'主管','Send Invite':'发送邀请',
+  'API KEYS':'接口密钥','Generate Key':'生成密钥','OUTBOUND WEBHOOKS':'出站通知',
+  'Warehub will POST to this URL when orders are created or marked done.':'订单创建或完成时，Warehub 会把通知发到这个地址。',
+  'Add Webhook':'添加通知地址','ERP AND AUTOMATION':'ERP 与自动化','API REFERENCE':'接口说明',
+  '⚠ Out of Stock':'⚠ 缺货','Log as Out of Stock':'登记为缺货','RECENTLY LOGGED':'最近登记','📊 EXPORT EXCEL':'📊 导出 Excel','📅 Import History':'📅 导入记录',
+  "This feature isn't on your current plan":'当前套餐不包含此功能',
+  'Upgrade to Starter or Pro to unlock this, along with more packers and additional tools.':'升级到 Starter 或 Pro 即可使用，并增加打包员人数和其他工具。',
+  'Maybe later':'以后再说','💬 Feedback / Report Issue':'💬 反馈 / 报告问题','Category':'类别',
+  'Bug / something broken':'故障','Scan / label not recognized':'扫描或面单无法识别','Feature request':'功能建议','Question / how-to':'使用问题','General feedback':'一般反馈',
+  'What happened?':'发生了什么？','Send feedback':'发送反馈',
+  'Import':'导入','Packers':'打包员','Pack Station':'打包站','Exceptions':'异常','More':'更多',
+  'Dashboard':'仪表板',"Today's orders, packers, and carriers":'今日订单、打包员和承运商',
+  'Locations':'库位','Bins, SKUs, and learned pairs':'库位、SKU 和已学习的对应关系',
+  'Receiving':'收货','Stock that just came in':'刚到的货物','Returns':'退货','Packages coming back':'退回的包裹',
+  'Vehicle':'车辆','Trips and mileage':'出车和里程','FBA Outbound':'FBA 出库','Amazon shipments':'亚马逊货件',
+  'Write to accounts':'给账户发信','Send':'发送','FLOOR QUEUE':'现场队列',
+  'Unfinished and unscannable, by carrier':'未完成和扫不上的面单，按承运商分开',
+  'Pack proof':'打包证明','Unfinished to out of stock':'未完成转为缺货','Refresh':'刷新',
+  'FIND A PACKED LABEL':'查找已打包的面单','Search the last 45 days. Works for every carrier.':'查询最近 45 天，所有承运商都可以。',
+  'Find':'查找','Enter a tracking number.':'请输入运单号。','REPLACEMENT SHEET':'替换记录','Save Excel':'保存为 Excel',
+  'Sold-out SKUs shipped as another item. Adjust inventory from this sheet.':'缺货 SKU 用其他商品发出。用这张表调整库存。',
+  'No replacements yet.':'还没有替换记录。','Drop PDF here or click to browse':'把 PDF 拖到这里，或点击选择文件',
+  '⚠ MISSING LABELS — FAILED TO PARSE':'⚠ 无法识别的面单','🖨 PRINT MISSING LABELS':'🖨 打印无法识别的面单','✕ DISMISS':'✕ 关闭','✕ CLEAR ALL ORDERS':'✕ 清空全部订单',
+  '🖨 PRINT BY SKU GROUP':'🖨 按 SKU 打印','🖨 PRINT BY PACKER':'🖨 按打包员打印','📋 COPY DEBUG LOG':'📋 复制调试记录','WORKFLOW':'操作步骤',
+  '1. Import PDF batch here':'1. 在这里导入面单 PDF','3. Each packer scans their ID barcode at Pack Station':'3. 每位打包员在打包站扫描自己的工牌','4. Then scans SKU barcodes to fulfil orders':'4. 再扫描商品条码完成打包',
+  'PACKER TRACKING':'打包员统计','Orders completed per packer':'每位打包员完成的订单','SKUs scanned per packer':'每位打包员扫描的 SKU','Time per order':'每单用时','Total shift packing time':'本班次总打包时间',
+  'DEBUG LOG':'调试记录','▶ DEMO':'▶ 演示','MANAGER':'主管','💾 SAVE MANAGER':'💾 保存主管','ADD PACKER':'添加打包员','+ ADD PACKER':'+ 添加打包员',
+  '🪪 PRINT ALL ID CARDS':'🪪 打印全部工牌','☁ SYNC STAFF':'☁ 同步人员','⚡ SKU AUTO-ASSIGN':'⚡ 按 SKU 自动分配','🖨 PRINT PICK LISTS':'🖨 打印拣货单',
+  'PACKERS ON SHIFT':'在班打包员','ASSIGN ORDERS TO PACKERS':'把订单分给打包员','PACK STATION':'打包站','SCAN YOUR PACKER BARCODE':'请扫描打包员工牌',
+  'Scan to clock in · Scan again at end of shift to clock out':'扫描上班，下班时再扫一次','SWITCH PACKER':'切换打包员','SCANNING AS:':'当前打包员：','⚠ OUT OF STOCK':'⚠ 缺货','SCAN LABEL':'扫描面单',
+  '← Waiting for order':'← 等待扫描','VERIFIED & DONE':'已核对并完成','Scan next label to start':'扫描下一张面单','SCAN →':'扫描 →','Station mode':'工位模式','Exit station':'退出工位',
+  'LEFT':'剩余','CLEAR':'已清空','PICKUP ORDER':'取件顺序','Add':'添加','TOTAL ORDERS':'订单总数','COMPLETED':'已完成','REMAINING':'剩余','PACKERS ONLINE':'在线打包员',
+  'SHIFT PROGRESS':'班次进度','TODAY · BY PACKER':'今日 · 按打包员','TODAY · BY CARRIER':'今日 · 按承运商','TODAY · LEFT VS DONE':'今日 · 剩余与完成',
+  'PACKER PERFORMANCE':'打包员成绩','No packers added yet.':'还没有打包员。','BY CARRIER':'按承运商','No data.':'没有数据。','SKU PROGRESS':'SKU 进度','ALL ORDERS':'全部订单',
+  'Productivity':'产量','Packages packed per packer · current shift':'本班次每位打包员的件数','↺ REFRESH':'↺ 刷新','↺ RESET SHIFT':'↺ 重置班次','Connect Excel':'连接 Excel','Save stats':'保存统计',
+  'TOTAL PACKED':'总打包数','TOP PACKER':'最快打包员','AVG PER PACKER':'人均件数','ACTIVE NOW':'当前在岗','PACKAGES PACKED THIS SHIFT':'本班次已打包',
+  'No orders completed yet this shift.':'本班次还没有完成的订单。','PACKER BREAKDOWN':'打包员明细','INVENTORY':'库存','Import inventory':'导入库存','Receive stock':'收货入库',
+  'LOCATION → SKUs':'库位 → SKU','PENDING PICKS BY LOCATION':'按库位待拣','SKU / FNSKU PAIRS':'SKU / FNSKU 对应',
+  'For items missing from the inventory sheet. Confirm a pair once. The next scan of either code passes.':'库存表里没有的商品，确认一次对应关系。之后扫到其中任何一个码都可以通过。',
+  'Save pair':'保存对应','No learned pairs yet.':'还没有学习到的对应关系。',
+  'Returns Intake':'退货登记','Scan · log condition · notify manager':'扫描、登记状态、通知主管','⬇ EXPORT CSV':'⬇ 导出 CSV','📊 SAVE TO EXCEL':'📊 保存到 Excel','✕ CLEAR ALL':'✕ 全部清除','Recover bin':'回收站',
+  '⚠ MANAGER REVIEW REQUIRED':'⚠ 需要主管审核','✓ REVIEWED':'✓ 已审核','SCAN RETURN PACKAGE':'扫描退货包裹','✓ SCAN':'✓ 扫描','RETURN TYPE':'退货类型',
+  'Customer Return':'客户退货','Carrier Undeliverable':'承运商无法投递','Refused by Recipient':'收件人拒收','Damaged in Transit':'运输损坏','Wrong Item Sent':'发错商品','Item Not Ordered':'未订购的商品','Other':'其他',
+  'ITEM CONDITION':'商品状态','Sealed / Unopened ✅':'未拆封 ✅','Opened — Good ✅':'已拆封 — 完好 ✅','Opened — Damaged ⚠':'已拆封 — 损坏 ⚠','Item Damaged ❌':'商品损坏 ❌','Items Missing ❌':'少件 ❌','Suspected Counterfeit 🚨':'疑似假货 🚨',
+  'SKU / PRODUCT':'SKU / 商品','QTY':'数量','RESTOCK LOCATION':'重新入库位置','RETURN PILE':'退货分区',
+  'Pile A — Resellable':'A 区 — 可再售','Pile B — Needs Inspection':'B 区 — 待检查','Pile C — Damaged / Dispose':'C 区 — 损坏 / 报废','Pile D — Manager Review':'D 区 — 主管审核',
+  'CARRIER':'承运商','— Auto-detected —':'— 自动识别 —','SCANNED BY':'扫描人','— Select staff —':'— 选择人员 —','NOTES':'备注','PHOTOS (optional)':'照片（可选）',
+  '📷 TAKE PHOTO':'📷 拍照','🖼 UPLOAD':'🖼 上传','✓ LOG RETURN':'✓ 登记退货','✕ CANCEL':'✕ 取消','RETURN LOG':'退货记录',
+  '📥 Receiving':'📥 收货','TODAY':'今日','TOTAL LOGGED':'累计登记','LOCATION':'库位','QUANTITY':'数量','✓ ASSIGN LOCATION':'✓ 指定库位','RECEIVING LOG':'收货记录',
+  'VEHICLE LOG':'车辆记录','Daily Usage Record':'每日使用记录','VEHICLE INFO':'车辆信息','MODEL / NAME':'车型 / 名称','LICENSE PLATE':'车牌','💾 SAVE':'💾 保存',
+  'NEW TRIP ENTRY':'新行程','DRIVER':'司机','— select driver —':'— 选择司机 —','DESTINATION':'目的地','DEPARTURE TIME':'出发时间','NOW':'现在','RETURN TIME':'返回时间',
+  'ODOMETER START (mi)':'出发里程','ODOMETER END (mi)':'返回里程','PURPOSE / NOTES':'用途 / 备注','✕ CLEAR':'✕ 清空','+ LOG TRIP':'+ 登记行程','TRIP HISTORY':'行程记录','🗑 CLEAR ALL':'🗑 全部清除',
+  'AMAZON FBA':'亚马逊 FBA','Outbound Shipment Record':'出库记录','OUTBOUND ITEMS':'出库明细','Batch 1':'批次 1','📜 BATCH HISTORY':'📜 历史批次','🆕 START NEW BATCH':'🆕 开始新批次','+ ADD ROW':'+ 添加一行',
+  'Ship Date':'发货日期','Shipment ID':'货件号','FC':'仓库代码','Qty':'数量','Size (L*W*H)':'尺寸（长*宽*高）','Weight (lb)':'重量（磅）','Carrier':'承运商','Tracking #':'运单号','Boxes':'箱数','Submitted By':'提交人','Notes':'备注',
+  'IMPORT FROM AMAZON FBA LABEL PDF':'从亚马逊 FBA 面单 PDF 导入','✓ LOG ALL SHIPMENTS':'✓ 登记全部货件','🖨 REPRINT QUEUE':'🖨 待重印','🖨 PRINT SHEET':'🖨 打印表格','CLEAR DONE':'清除已完成','CLEAR ALL':'全部清除',
+  'NEW FBA SHIPMENT ENTRY — or fill manually below':'新的 FBA 货件 — 也可以在下面手工填写','FBA SHIPMENT ID':'FBA 货件号','FC DESTINATION':'目的仓库','SHIP DATE':'发货日期','SUBMITTED BY':'提交人','— select —':'— 请选择 —',
+  'CARRIER TO FC':'发往仓库的承运商','TRACKING TO FC':'发往仓库的运单号','NUMBER OF BOXES':'箱数','TOTAL UNITS':'总件数','BOX L × W × H (in)':'箱子长 × 宽 × 高（英寸）','WEIGHT PER BOX (lbs)':'每箱重量（磅）',
+  'SKU / PRODUCT LINES':'SKU / 商品明细','+ ADD SKU':'+ 添加 SKU','CANCEL EDIT':'取消编辑','+ LOG SHIPMENT':'+ 登记货件','SHIPMENT HISTORY':'货件记录',
+  'Search SKU or location…':'搜索 SKU 或库位…','Scan packer ID barcode…':'扫描打包员工牌…','Scan shipping label to begin…':'扫描快递面单开始…',
+  'Scan or type tracking number…':'扫描或输入运单号…','Notes (optional)':'备注（可选）','Subject':'主题','Message':'正文','Tracking number':'运单号',
+  'Manager name…':'主管姓名…','Packer name…':'打包员姓名…','Carrier':'承运商','What you shipped instead':'实际发出的商品',
+  'Replacement spec: SKU, size, color':'替换说明：SKU、尺码、颜色','Scan new arrivals in — SKU, shelf location, quantity — built for many boxes in a row.':'登记新到货物：SKU、库位、数量，适合连续收很多箱。',
+  'Scan or type shelf location…':'扫描或输入库位…','Scan or type SKU…':'扫描或输入 SKU…','e.g. R1-05 (leave blank for return pile)':'例如 R1-05（放退货区可留空）',
+  'Describe the condition, reason, any visible damage…':'填写状态、原因和可见损坏…','Purpose of trip, items picked up, fuel filled, any incidents…':'填写出车目的、取了什么、加油和异常…',
+  'Scan FBA label or type FBA15XXXXXX…':'扫描 FBA 面单或输入货件号…','Scan shipping label or type tracking #…':'扫描面单或输入运单号…',
+  'Any additional notes, reference numbers, PO#…':'其他备注、参考号、采购单号…','No items yet — click "+ Add Row" to start.':'还没有明细。点击“+ 添加一行”开始。',
+  'Activate your subscription':'开通订阅','View Plans & Pricing →':'查看套餐和价格 →','↺ I already subscribed — refresh':'↺ 我已订阅，刷新',
+  'Your account is set up and ready. Choose a plan to unlock the full warehouse management suite.':'账户已准备好。选择套餐后即可使用完整的仓库功能。',
+  'Starting from $29/month · Cancel any time · Secure checkout via Stripe':'$29/月起 · 可随时取消 · 通过 Stripe 安全付款',
+  'No orders loaded.':'还没有订单。','── COMPLETED ──':'── 已完成 ──','✓ DONE':'✓ 完成','FROM ':'来自 ',
+  'Loading account log…':'正在读取账户记录…','Sign in first.':'请先登录。','Searching…':'正在查找…'
+};
+var _zhApplying = false;
+var _zhObserver = null;
+function zhPhrase(raw){
+  var key = String(raw||'').replace(/\s+/g,' ').trim();
+  return ZH_PHRASE[key] || null;
+}
+function applySimplified(root){
+  if(_currentLang!=='zh-CN' || _zhApplying) return;
+  _zhApplying = true;
+  try{
+    var base = root || document.body;
+    var walker = document.createTreeWalker(base, NodeFilter.SHOW_TEXT, null);
+    var n;
+    while((n = walker.nextNode())){
+      var parent = n.parentElement;
+      if(!parent || parent.closest('script,style,#lang-select')) continue;
+      var hit = zhPhrase(n.nodeValue);
+      if(!hit) continue;
+      if(n._en==null) n._en = n.nodeValue;
+      var lead = (n.nodeValue.match(/^\s*/) || [''])[0];
+      var tail = (n.nodeValue.match(/\s*$/) || [''])[0];
+      var next = lead + hit + tail;
+      if(n.nodeValue!==next) n.nodeValue = next;
+    }
+    base.querySelectorAll('[placeholder]').forEach(function(el){
+      if(el.closest('#lang-select')) return;
+      var hit = zhPhrase(el.getAttribute('placeholder'));
+      if(!hit) return;
+      if(!el.getAttribute('data-en-ph')) el.setAttribute('data-en-ph', el.getAttribute('placeholder'));
+      if(el.getAttribute('placeholder')!==hit) el.setAttribute('placeholder', hit);
+    });
+  } finally { _zhApplying = false; }
+}
+function restoreSimplified(root){
+  if(_zhObserver){ _zhObserver.disconnect(); _zhObserver = null; }
+  var base = root || document.body;
+  var walker = document.createTreeWalker(base, NodeFilter.SHOW_TEXT, null);
+  var n;
+  while((n = walker.nextNode())){
+    if(n._en!=null){ n.nodeValue = n._en; n._en = null; }
+  }
+  base.querySelectorAll('[data-en-ph]').forEach(function(el){
+    el.setAttribute('placeholder', el.getAttribute('data-en-ph'));
+    el.removeAttribute('data-en-ph');
+  });
+}
+function watchSimplified(){
+  if(_zhObserver){ _zhObserver.disconnect(); _zhObserver = null; }
+  if(_currentLang!=='zh-CN'){ restoreSimplified(document.body); return; }
+  applySimplified(document.body);
+  _zhObserver = new MutationObserver(function(){
+    if(_zhApplying || _currentLang!=='zh-CN') return;
+    applySimplified(document.body);
+  });
+  _zhObserver.observe(document.body, {childList:true, subtree:true, characterData:true});
 }
 
 var TPATS=[
@@ -2730,7 +2916,7 @@ async function parsePdf(file){
   }
 
   // Prevent concurrent parses (double-drop race condition)
-  if(window._parsing){ pm('⚠ Already parsing, please wait…'); return; }
+  if(window._parsing){ pm(ui('⚠ Already parsing, please wait…','⚠ 正在识别，请稍等…')); return; }
   window._parsing = true;
   dzSetParsingGlow(true);
   window._skippedPages = [];   // reset for this parse run
@@ -2740,7 +2926,7 @@ async function parsePdf(file){
 
   document.getElementById('debug-log').textContent='';
   orders=[]; ai=0;
-  pm('⟳ Reading PDF…');
+  pm(ui('⟳ Reading PDF…','⟳ 正在读取 PDF…'));
 
   try{
     var ab  = await file.arrayBuffer();
@@ -2749,7 +2935,7 @@ async function parsePdf(file){
     var abForIdb = ab.slice(0);
     var pdf = await pdfjsLib.getDocument({data:ab}).promise;
     var n   = pdf.numPages;
-    pm('⟳ Parsing '+n+' page(s)…');
+    pm(ui('⟳ Parsing '+n+' page(s)…','⟳ 正在识别 '+n+' 页…'));
     dbg('Pages: '+n);
 
     // 1.5× gives ~108 DPI — clear enough for UI thumbnail cards and reduces per-image
@@ -2760,7 +2946,7 @@ async function parsePdf(file){
     for(var p=1; p<=n; p++){
       // Yield to browser every 10 pages so UI stays responsive on iPad
       if(p % 10 === 0){
-        pm('⟳ Parsing… '+p+'/'+n+' pages');
+        pm(ui('⟳ Parsing… '+p+'/'+n+' pages','⟳ 正在识别… '+p+'/'+n+' 页'));
         await new Promise(function(r){ setTimeout(r, 0); });
       }
 
@@ -2962,7 +3148,7 @@ async function parsePdf(file){
     // Must happen before initOrders so the worker memory is freed promptly.
     try{ pdf.destroy(); }catch(e){}
 
-    if(!out.length){ pm('⚠ No orders found — check debug log below'); return; }
+    if(!out.length){ pm(ui('⚠ No orders found — check debug log below','⚠ 没有识别到订单')); return; }
     initOrders(out);
     // Persist raw PDF + order metadata to IndexedDB for refresh survival
     idbSaveBatch(abForIdb, out).catch(function(e){ console.warn('[idbSaveBatch]', e); });
@@ -3312,7 +3498,7 @@ function loadDemo(){
   ];
   initOrders(o);
   renderManagerPanel(); renderPackerPanel(); renderAssignPanel();
-  pm('✓ Demo loaded. Go to Packers tab, then Pack Station.');
+  pm(ui('✓ Demo loaded. Go to Packers tab, then Pack Station.','✓ 演示数据已载入。请打开打包员，再进入打包站。'));
   setTimeout(function(){gv('manager');},600);
 }
 
@@ -4614,8 +4800,8 @@ function setPackState(state){
     if(inp) inp.placeholder = t('pack_scan_placeholder');
     if(lbl){ lbl.textContent=t('pack_scan_step1'); lbl.style.color=''; }
   } else if(state==='verify-items'){
-    if(inp) inp.placeholder = 'Scan item SKU or FNSKU';
-    if(lbl){ lbl.textContent='ITEM →'; lbl.style.color='var(--am)'; }
+    if(inp) inp.placeholder = t('pack_scan_item');
+    if(lbl){ lbl.textContent=t('pack_item_arrow'); lbl.style.color='var(--am)'; }
   }
   renderActiveCard();
 }
@@ -4696,7 +4882,7 @@ function beginItemVerify(order){
   clearErr();
   var kinds = openSkuKinds().length;
   var pieces = verifySkus.length;
-  setFb(kinds>1 ? 'Different items. Scan each SKU or FNSKU.' : (pieces>1 ? 'Scan this item '+pieces+' times. SKU or FNSKU.' : 'Label matched. Scan the item SKU or FNSKU.'),'var(--cy)');
+  setFb(kinds>1 ? t('pack_scan_each') : (pieces>1 ? t('pack_scan_repeat') : t('pack_scan_one')),'var(--cy)');
   flash('ok');
   renderActiveCard();
   focusScan();
@@ -4899,7 +5085,7 @@ function acceptItemCode(sku, raw){
   if(!codeMatchesSku(code, skuUp)){
     bpErr(); flash('err');
     setErr('✗ '+code+' does not match '+skuUp+' on this label.');
-    setFb('✗ SKU MISMATCH','var(--rd)');
+    setFb(ui('✗ SKU MISMATCH','✗ SKU 不符'),'var(--rd)');
     focusScan();
     return false;
   }
@@ -4913,7 +5099,7 @@ function acceptItemCode(sku, raw){
   if(verifyDone()){
     var stillOpen = openSkuKinds();
     if(stillOpen.length){
-      setFb('Still need '+stillOpen.join(', '),'var(--am)');
+      setFb(ui('Still need ','还需要 ')+stillOpen.join(', '),'var(--am)');
       renderActiveCard();
       focusScan();
       return true;
@@ -4922,7 +5108,7 @@ function acceptItemCode(sku, raw){
     completeOrder(activeOrder, activeOrder.tracking);
   } else {
     var next = currentOpenSku();
-    setFb('✓ '+skuUp+' · scan '+next,'var(--gn)');
+    setFb(ui('✓ '+skuUp+' · scan '+next, '✓ '+skuUp+' · 请再扫 '+next),'var(--gn)');
     renderActiveCard();
     focusScan();
   }
@@ -5049,7 +5235,7 @@ function saveManualPair(){
   if(a) a.value = '';
   if(b) b.value = '';
   clearErr();
-  setFb('Pair saved. Either code will pass.','var(--gn)');
+  setFb(ui('Pair saved. Either code will pass.','对应关系已保存。以后扫到其中任何一个码都可以通过。'),'var(--gn)');
 }
 function hidePairConfirm(){
   window._pairPending = null;
@@ -5080,7 +5266,7 @@ function confirmSkuPair(sku){
 }
 function applyItemScan(scanned){
   if(sameLabelScan(scanned, activeOrder)){
-    setFb('Label already matched. Scan the next SKU.','var(--am)');
+    setFb(ui('Label already matched. Scan the next SKU.','这张面单已经对上。请扫描下一个 SKU。'),'var(--am)');
     focusScan();
     return true;
   }
@@ -5101,13 +5287,13 @@ function applyItemScan(scanned){
     if(code.length>=3 && /[A-Z]/.test(code) && pending.length && !scanIsTracking(code)){
       showPairConfirm(code, pending);
       clearErr();
-      setFb('Not in inventory. Confirm if this is the same item.','var(--am)');
+      setFb(ui('Not in inventory. Confirm if this is the same item.','库存里没有。请确认是不是同一件商品。'),'var(--am)');
       focusScan();
       return true;
     }
     bpErr(); flash('err');
     setErr('✗ '+code+' does not match a SKU on this label: '+open.join(', '));
-    setFb('✗ SKU MISMATCH','var(--rd)');
+    setFb(ui('✗ SKU MISMATCH','✗ SKU 不符'),'var(--rd)');
     focusScan();
     return true;
   }
@@ -5167,7 +5353,7 @@ function saveReplacement(){
   logReplacement(activeOrder, sku, left.length, spec);
   if(verifyDone()) completeOrder(activeOrder, activeOrder.tracking);
   else {
-    setFb('Replaced '+left.length+' × '+sku,'var(--am)');
+    setFb(ui('Replaced '+left.length+' × '+sku, '已替换 '+left.length+' × '+sku),'var(--am)');
     renderActiveCard();
     focusScan();
   }
@@ -5185,7 +5371,7 @@ function saveLastReplacement(){
   if(!spec){ setErr('Enter the replacement item spec.'); return; }
   logReplacement(o, sku, qty, spec);
   if(specEl) specEl.value = '';
-  setFb('Replacement saved for '+sku,'var(--am)');
+  setFb(ui('Replacement saved for '+sku, sku+' 的替换已保存'),'var(--am)');
 }
 
 function renderReplacementSheet(){
@@ -5400,7 +5586,7 @@ function doScan(raw){
   if(order==='AMBIGUOUS'){
     bpErr(); flash('err');
     setErr('✗ Scan matched more than one order. Re-import this batch and check the debug log.');
-    setFb('✗ AMBIGUOUS SCAN','var(--rd)');
+    setFb(ui('✗ AMBIGUOUS SCAN','✗ 扫到的码不明确'),'var(--rd)');
     dbg('═══ SCAN AMBIGUOUS ═══ raw='+scanned);
     focusScan(); return;
   }
@@ -5409,7 +5595,7 @@ function doScan(raw){
     bpErr(); flash('err');
     var stored = orders.map(function(o){return norm(o.tracking).slice(0,12);}).join(' ');
     setErr('✗ "'+scanned+'" not found. Stored starts: '+stored+'  ·  Click 💬 to report this scan');
-    setFb('✗ NOT FOUND','var(--rd)');
+    setFb(ui('✗ NOT FOUND','✗ 没有找到这张面单'),'var(--rd)');
     // Remember the last failed scan so the Feedback form can pre-fill it
     window._scanMisses = window._scanMisses || [];
     window._scanMisses.push({
@@ -5439,7 +5625,7 @@ function doScan(raw){
   if(order.status==='done'){
     bpErr(); flash('err');
     setErr('⚠ Already completed at '+order.completedAt);
-    setFb('⚠ ALREADY DONE','var(--am)');
+    setFb(ui('⚠ ALREADY DONE','⚠ 这单已经完成'),'var(--am)');
     // Show what was packed for this order too, same as a fresh completion —
     // useful for double-checking a re-scanned already-done label.
     lastCompletedOrderForDisplay = order;
@@ -5511,7 +5697,7 @@ function completeOrder(order, scannedTracking){
   recordPackProof(order, scannedTracking, creditPacker);
 
   var packerTag = creditPacker ? '  ['+creditPacker.name+']' : '';
-  setFb('✓  '+order.tracking+'  ·  '+(order.skus||[]).map(function(s){return s.sku+'×'+s.qty;}).join(', ')+packerTag,'var(--gn)');
+  setFb((ui('✓  Done  ','✓  已完成  '))+order.tracking+'  ·  '+(order.skus||[]).map(function(s){return s.sku+'×'+s.qty;}).join(', ')+packerTag,'var(--gn)');
   clearErr(); bpDone(); flash('ok');
   renderCpSelectorBar(); // refresh order counts on selector buttons
 
@@ -13643,7 +13829,7 @@ window._appInitFn = async function(){try{
           activeOrder = null;
           verifySkus = [];
           setPackState('idle');
-          setFb('Packed on another screen. Scan the next label.','var(--am)');
+          setFb(t('pack_other_screen'),'var(--am)');
         }
       });
       if(changed){
@@ -15555,14 +15741,14 @@ function toggleStationMode(){
   var on = document.body.classList.contains('station-mode');
   try { localStorage.setItem('warehub_station_mode', on ? '1' : '0'); } catch(e){}
   var btn = document.getElementById('station-mode-btn');
-  if(btn) btn.textContent = on ? 'Exit station' : 'Station mode';
+  if(btn) btn.textContent = on ? t('pack_exit_station') : t('pack_station_mode');
   setTimeout(function(){ var el=document.getElementById('scan-in'); if(el) el.focus(); }, 50);
 }
 try {
   if(localStorage.getItem('warehub_station_mode')==='1'){
     document.body.classList.add('station-mode');
     var stationBtn = document.getElementById('station-mode-btn');
-    if(stationBtn) stationBtn.textContent = 'Exit station';
+    if(stationBtn) stationBtn.textContent = t('pack_exit_station');
   }
 } catch(e){}
 </script>
