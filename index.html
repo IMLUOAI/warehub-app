@@ -394,13 +394,19 @@ body.station-mode #view-pack.on { display:flex !important; min-height:100vh; }
 body.station-mode #pack-remaining { display:block !important; }
 body.station-mode #station-exit { display:block !important; }
 body.station-mode #scan-fb { font-size:28px !important; }
+body.station-mode #cp-selector-bar { display:none !important; }
+body.station-mode #pickup-add-name,
+body.station-mode #pickup-add-time,
+body.station-mode #pickup-board .btn { display:none !important; }
+body.station-mode #queue { display:none !important; }
+body.station-mode #pack-wrap { display:flex; flex-direction:column; }
+body.station-mode #pack-left{font-size:120px;}
 
 #pack-remaining{margin:14px 12px 8px;padding:18px 16px 14px;border:1px solid var(--bdr);background:var(--sur);text-align:center;flex-shrink:0;}
 #pack-left{font-size:84px;line-height:0.9;font-weight:900;color:var(--am);letter-spacing:-2px;}
 #pack-left-lbl{font-size:13px;letter-spacing:4px;color:var(--am);font-weight:700;margin-top:4px;}
 #pack-split{margin-top:8px;font-size:14px;color:var(--tx);}
 #pack-pace{margin-top:8px;font-size:12px;color:var(--td);}
-body.station-mode #pack-left{font-size:120px;}
 
 </style>
   <link rel="preconnect" href="https://cdnjs.cloudflare.com"/>
@@ -13610,9 +13616,43 @@ window._appInitFn = async function(){try{
     if(document.getElementById('view-dash').classList.contains('on')) renderDash();
     if(document.getElementById('view-pack').classList.contains('on')) updatePackerBar();
     if(document.getElementById('view-pack').classList.contains('on') && typeof renderPickupOrder==='function') renderPickupOrder();
+    if(document.getElementById('view-pack').classList.contains('on')) syncPackedFromAccount();
     if(document.getElementById('view-payroll').classList.contains('on')) renderProductivity();
     if(document.getElementById('view-floor').classList.contains('on')) floorPoll();
   },10000);
+
+  async function syncPackedFromAccount(){
+    if(window._packSyncing || typeof window.warehubApi!=='function') return;
+    var scan = document.getElementById('scan-in');
+    if(scan && scan.value) return;
+    window._packSyncing = true;
+    try {
+      var result = await window.warehubApi('GET', '/api/orders?day='+encodeURIComponent(todayISO()));
+      var list = (result && result.orders) || [];
+      var changed = false;
+      list.forEach(function(apiOrder){
+        if(!apiOrder || (apiOrder.status!=='done' && apiOrder.status!=='oos')) return;
+        var local = (orders||[]).find(function(o){ return o.tracking===apiOrder.tracking; });
+        if(!local || local.status===apiOrder.status) return;
+        local.status = apiOrder.status;
+        local.packedBy = apiOrder.packed_by || local.packedBy;
+        local.completedAt = apiOrder.completed_at || local.completedAt;
+        rememberPackedToday(local.tracking, apiOrder.status);
+        changed = true;
+        if(activeOrder && activeOrder.tracking===local.tracking){
+          activeOrder = null;
+          verifySkus = [];
+          setPackState('idle');
+          setFb('Packed on another screen. Scan the next label.','var(--am)');
+        }
+      });
+      if(changed){
+        renderPackRemaining();
+        renderQueue();
+      }
+    } catch(e){}
+    window._packSyncing = false;
+  }
 
 
   var addMgrBtn=document.getElementById('add-mgr-btn');
@@ -15513,10 +15553,18 @@ function exportPackHandoff(){
 function toggleStationMode(){
   document.body.classList.toggle('station-mode');
   var on = document.body.classList.contains('station-mode');
+  try { localStorage.setItem('warehub_station_mode', on ? '1' : '0'); } catch(e){}
   var btn = document.getElementById('station-mode-btn');
   if(btn) btn.textContent = on ? 'Exit station' : 'Station mode';
   setTimeout(function(){ var el=document.getElementById('scan-in'); if(el) el.focus(); }, 50);
 }
+try {
+  if(localStorage.getItem('warehub_station_mode')==='1'){
+    document.body.classList.add('station-mode');
+    var stationBtn = document.getElementById('station-mode-btn');
+    if(stationBtn) stationBtn.textContent = 'Exit station';
+  }
+} catch(e){}
 </script>
 
 </body>
