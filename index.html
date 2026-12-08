@@ -13879,10 +13879,9 @@ window._appInitFn = async function(){try{
     if(document.getElementById('view-dash').classList.contains('on')) renderDash();
     if(document.getElementById('view-pack').classList.contains('on')) updatePackerBar();
     if(document.getElementById('view-pack').classList.contains('on') && typeof renderPickupOrder==='function') renderPickupOrder();
-    if(document.getElementById('view-pack').classList.contains('on')) syncPackedFromAccount();
     if(document.getElementById('view-payroll').classList.contains('on')) renderProductivity();
-    if(document.getElementById('view-floor').classList.contains('on')) floorPoll();
-  },10000);
+    if(document.visibilityState!=='hidden' && document.getElementById('view-pack').classList.contains('on')) syncPackedFromAccount();
+  },20000);
 
   async function syncPackedFromAccount(){
     if(window._packSyncing || typeof window.warehubApi!=='function') return;
@@ -13890,7 +13889,7 @@ window._appInitFn = async function(){try{
     if(scan && scan.value) return;
     window._packSyncing = true;
     try {
-      var result = await window.warehubApi('GET', '/api/orders?day='+encodeURIComponent(todayISO()));
+      var result = await window.warehubApi('GET', '/api/orders/status?day='+encodeURIComponent(todayISO()));
       var list = (result && result.orders) || [];
       var changed = false;
       list.forEach(function(apiOrder){
