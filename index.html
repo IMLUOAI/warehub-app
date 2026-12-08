@@ -3202,6 +3202,40 @@ function matchLabelDate(words){
   return null;
 }
 
+function lockCarrierStack(tracking, carrier, words){
+  var blob = words.map(function(w){ return w.text; }).join(' ');
+  var compact = words.map(function(w){ return String(w.text||'').replace(/[^A-Z0-9]/gi,''); }).join('');
+  var own = dc(tracking);
+  var branded = null;
+  if(/FedEx|Federal\s*Express|\bTRK#/i.test(blob)) branded = 'FedEx';
+  else if(/yanwen|\bYWE\d|\bUUS/i.test(blob)) branded = 'YANWEN';
+  else if(/\bGOFO\b|\bGFUS/i.test(blob)) branded = 'GOFO';
+  else if(/SpeedX|\bSPX|\bSDX/i.test(blob)) branded = 'SpeedX';
+  else if(/\bSWIFT\b/i.test(blob)) branded = 'SWIFT';
+  else if(/\bLSO\b|Lone\s*Star\s*Overnight/i.test(blob)) branded = 'LSO';
+  else if(/OnTrac|on-trac/i.test(blob)) branded = 'OnTrac';
+  else if(/Amazon\s*Logistics|\bTBA\d/i.test(blob)) branded = 'Amazon';
+  else if(/\bDHL\b/i.test(blob)) branded = 'DHL';
+  else if(/\bUPS\b|United\s*Parcel|Ground\s*Saver|SurePost|Mail\s*Innovations/i.test(blob)) branded = 'UPS';
+  else if(/USPS|Postal\s*Service|PRIORITY\s*MAIL|FIRST[\s-]CLASS/i.test(blob)) branded = 'USPS';
+  if(!branded || branded===own || branded===carrier) return { tracking: tracking, carrier: carrier || own || 'Unknown' };
+  var found = null;
+  var m;
+  if(branded==='UPS'){ m = compact.match(/1Z[A-Z0-9]{16}/i); if(m) found = m[0].toUpperCase(); }
+  else if(branded==='GOFO'){ m = compact.match(/GFUS[A-Z0-9]{8,22}/i); if(m) found = m[0].toUpperCase(); }
+  else if(branded==='SpeedX'){ m = compact.match(/(?:SPX|SDX)[A-Z0-9]{6,22}/i); if(m) found = m[0].toUpperCase(); }
+  else if(branded==='SWIFT'){ m = compact.match(/SW[A-Z0-9]{6,20}/i); if(m) found = m[0].toUpperCase(); }
+  else if(branded==='YANWEN'){ m = compact.match(/(?:YWE\d{10,17}|UUS[A-Z0-9]{10,22})/i); if(m) found = m[0].toUpperCase(); }
+  else if(branded==='LSO'){ m = compact.match(/(?:LSO[A-Z0-9]{6,20}|1L\d{6,18})/i); if(m) found = m[0].toUpperCase(); }
+  else if(branded==='OnTrac'){ m = compact.match(/[CD]\d{14}/); if(m) found = m[0]; }
+  else if(branded==='Amazon'){ m = compact.match(/(?:TBA\d{8,18}|1DS\d{10,18})/i); if(m) found = m[0].toUpperCase(); }
+  else if(branded==='DHL'){ m = compact.match(/(?:GM\d{16,18}|JD\d{18,22})/i); if(m) found = m[0].toUpperCase(); }
+  else if(branded==='FedEx'){ if(/^(FEDEX-|FX-|96|61|7[245])/i.test(tracking||'')) found = tracking; }
+  else if(branded==='USPS'){ if(/^(9\d{19,25}|70\d{14}|\d{20,22})$/i.test(String(tracking||'').replace(/\s+/g,''))) found = tracking; }
+  if(!found) return { tracking: tracking, carrier: carrier || own || 'Unknown' };
+  return { tracking: found, carrier: branded };
+}
+
 function extractOrder(words, pageH, pageW){
   function near(target,tol){
     tol=tol||8;
@@ -3225,6 +3259,9 @@ function extractOrder(words, pageH, pageW){
   // silently pretending to be scannable when it never was.
 
   if(!tracking) return null;
+  var locked = lockCarrierStack(tracking, carrier, words);
+  tracking = locked.tracking;
+  carrier = locked.carrier;
 
 
   var H = pageH || 400;
@@ -3393,18 +3430,8 @@ function extractOrder(words, pageH, pageW){
   // (92…) next to the real 1Z. dc() on the 92 number buckets the page into
   // the USPS print stack. If the page is a UPS label, force UPS and keep
   // both numbers as scan aliases.
-  var pageBlob = words.map(function(w){return w.text;}).join(' ');
   var pageCompact = words.map(function(w){return w.text.replace(/[^A-Z0-9]/gi,'');}).join('');
-  var upsBrand = /\bUPS\b|United\s*Parcel|Ground\s*Saver|SurePost|Mail\s*Innovations/i.test(pageBlob);
-  var fedexBrand = /FedEx|Federal\s*Express|\bTRK#/i.test(pageBlob);
   var zMatch = pageCompact.match(/1Z[A-Z0-9]{16}/i);
-  if(zMatch && (upsBrand || !fedexBrand)){
-    tracking = zMatch[0].toUpperCase();
-    carrier = 'UPS';
-  } else if(upsBrand && !fedexBrand){
-    carrier = 'UPS';
-  }
-
   var trackAliases = [];
   function addAlias(v){
     if(!v) return;
@@ -3434,6 +3461,33 @@ function extractOrder(words, pageH, pageW){
     trackAliases:trackAliases};
 }
 
+function aliasStoreKey(){
+  var uid = 'local';
+  try { uid = (window._clerkUser && window._clerkUser.id) || localStorage.getItem('warehub_active_user') || 'local'; } catch(e){}
+  return 'warehub_track_alias:'+uid;
+}
+function loadAliasMap(){
+  try { return JSON.parse(localStorage.getItem(aliasStoreKey()) || '{}') || {}; } catch(e){ return {}; }
+}
+function aliasesFor(tracking){
+  var map = loadAliasMap();
+  return map[tracking] || map[String(tracking||'').toUpperCase()] || [];
+}
+function rememberBatchAliases(list){
+  var map = loadAliasMap();
+  (list||[]).forEach(function(o){
+    if(!o || !o.tracking) return;
+    var key = String(o.tracking).toUpperCase();
+    var have = map[key] || [];
+    [o.tracking].concat(o.trackAliases||[]).forEach(function(v){
+      v = String(v||'').toUpperCase().replace(/\s+/g,'');
+      if(v.length>=8 && have.indexOf(v)<0) have.push(v);
+    });
+    map[key] = have.slice(-8);
+  });
+  try { localStorage.setItem(aliasStoreKey(), JSON.stringify(map)); } catch(e){}
+  if(typeof window.apiSaveSettings==='function') window.apiSaveSettings({ track_aliases: map }).catch(function(){});
+}
 function initOrders(parsed){
   var today = todayISO();
   (parsed||[]).forEach(function(o){ if(!o.importedOn) o.importedOn = today; });
@@ -3471,6 +3525,7 @@ function initOrders(parsed){
       carriers:   carrierBreakdown,
     });
   }
+  rememberBatchAliases(orders);
 }
 
 function loadDemo(){
@@ -5575,6 +5630,7 @@ function doScan(raw){
       }
       addStored(orders[i].tracking);
       (orders[i].trackAliases||[]).forEach(addStored);
+      aliasesFor(orders[i].tracking).forEach(addStored);
       if(storedNorms.indexOf(cand)<0) continue;
       if(!hit) hit = orders[i];
       else if(hit !== orders[i]){ hit = 'AMBIGUOUS'; break; }
@@ -5592,6 +5648,10 @@ function doScan(raw){
   }
 
   if(!order){
+    if(!window._skipMixedLookup && typeof window.warehubApi==='function'){
+      recoverMixedLabel(scanned);
+      return;
+    }
     bpErr(); flash('err');
     var stored = orders.map(function(o){return norm(o.tracking).slice(0,12);}).join(' ');
     setErr('✗ "'+scanned+'" not found. Stored starts: '+stored+'  ·  Click 💬 to report this scan');
@@ -5648,6 +5708,23 @@ function doScan(raw){
   // Two different SKUs each need their own scan. A linked FNSKU is the same item.
   beginItemVerify(order);
   return;
+}
+
+async function recoverMixedLabel(raw){
+  setFb(ui('Checking the other batches…','正在其他批次里查找…'),'var(--am)');
+  var result = null;
+  try {
+    result = await window.warehubApi('GET', '/api/orders/lookup?tracking='+encodeURIComponent(raw));
+  } catch(e){}
+  var hit = result && result.order;
+  if(hit && hit.tracking && typeof window.accountOrderFromApi==='function'){
+    var local = window.accountOrderFromApi(hit);
+    local.carried = !!(local.importedOn && local.importedOn!==todayISO());
+    if(!(orders||[]).some(function(o){ return o.tracking===local.tracking; })) orders.push(local);
+    if(typeof renderPackRemaining==='function') renderPackRemaining();
+  }
+  window._skipMixedLookup = true;
+  try { doScan(raw); } finally { window._skipMixedLookup = false; }
 }
 
 function completeOrder(order, scannedTracking){
@@ -14704,8 +14781,8 @@ function aiDoActions(actions){
         (window._carriedOpen||[]).forEach(function(o){
           if(window._accountTodayOrders.some(function(t){ return t.tracking===o.tracking; })) return;
           window._accountTodayOrders.push(o);
-          if(!orders.some(function(x){ return x.tracking===o.tracking; })) orders.push(o);
         });
+        mergeAccountOrdersIntoScreen();
         window._ordersFetchedAt = Date.now();
         if(typeof refreshAfterPack==='function') refreshAfterPack();
       }
@@ -14716,6 +14793,17 @@ function aiDoActions(actions){
       }
     }
   };
+
+  function mergeAccountOrdersIntoScreen(){
+    (window._accountTodayOrders||[]).forEach(function(o){
+      if(!o || !o.tracking) return;
+      if((orders||[]).some(function(x){ return x.tracking===o.tracking; })) return;
+      orders.push(o);
+    });
+    if(typeof renderPackRemaining==='function') renderPackRemaining();
+    if(typeof renderQueue==='function') renderQueue();
+  }
+  window.accountOrderFromApi = accountOrderFromApi;
 
   window.apiCompleteOrder = async function(order){
     if(!apiReady() || !order) return;
@@ -14820,6 +14908,7 @@ function aiDoActions(actions){
         }
       });
       window._carriedOpen.forEach(function(o){ if(!seen[o.tracking]) orders.push(o); });
+      mergeAccountOrdersIntoScreen();
     }
     refreshAfterPack();
   };
@@ -15113,6 +15202,9 @@ function aiDoActions(actions){
     if(s.pickup_times && typeof s.pickup_times === 'object'){
       try { localStorage.setItem(pickupStoreKey(), JSON.stringify(s.pickup_times)); } catch(e){}
       if(typeof renderPickupOrder === 'function') renderPickupOrder();
+    }
+    if(s.track_aliases && typeof s.track_aliases === 'object'){
+      try { localStorage.setItem(aliasStoreKey(), JSON.stringify(s.track_aliases)); } catch(e){}
     }
     if(Array.isArray(s.replacement_log) && typeof saveReplacements === 'function'){
       try { localStorage.setItem(replacementStoreKey(), JSON.stringify(s.replacement_log.slice(0, 300))); } catch(e){}
