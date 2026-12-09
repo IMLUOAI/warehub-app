@@ -6907,7 +6907,7 @@ function renderQueue(){
     ? orders.filter(function(o){return o.assignedTo===currentPacker.id;})
     : orders;
 
-  var pending=show.filter(function(o){return o.status==='pending';});
+  var pending=show.filter(function(o){return o.status!=='done' && o.status!=='oos';});
   var done=show.filter(function(o){return o.status==='done';});
 
   var hasFedexPending = pending.some(function(o){ return o.carrier && o.carrier.toLowerCase().indexOf('fedex')>=0; });
@@ -14867,18 +14867,24 @@ function aiDoActions(actions){
       if(!prev || String(o.importedOn||'') >= String(prev.importedOn||'')) byTrack[o.tracking] = o;
     });
     window._accountTodayOrders = Object.keys(byTrack).map(function(k){ return byTrack[k]; }).filter(function(o){
+      if(!o.status) o.status = 'pending';
+      if(!o.importedOn) return o.status!=='done' && o.status!=='oos';
       return o.importedOn===today || (o.importedOn===yesterday && o.status!=='done' && o.status!=='oos');
     });
     window._accountTodayOrders.forEach(function(o){
-      o.carried = o.importedOn===yesterday;
-      if(doneLocal[o.tracking] && o.status!=='done'){ o.status='done'; o.completedAt=doneLocal[o.tracking]; o.carried=false; }
+      o.carried = !!(o.importedOn && o.importedOn!==today);
+      if(doneLocal[o.tracking] && o.status!=='done' && o.status!=='oos'){ o.status='done'; o.completedAt=doneLocal[o.tracking]; o.carried=false; }
     });
     window._accountTodayOrders = window._accountTodayOrders.filter(function(o){
-      return o.importedOn===today || (o.carried && o.status!=='done' && o.status!=='oos');
+      return !o.importedOn || o.importedOn===today || (o.carried && o.status!=='done' && o.status!=='oos');
     });
     window._carriedOpen = window._accountTodayOrders.filter(function(o){ return o.carried && o.status!=='done' && o.status!=='oos'; });
+    var keptOpen = (orders||[]).filter(function(o){
+      return o && o.tracking && o.status!=='done' && o.status!=='oos' && (!o.importedOn || o.importedOn!==today);
+    });
     var keepCarry = {};
     window._carriedOpen.forEach(function(o){ keepCarry[o.tracking] = 1; });
+    keptOpen.forEach(function(o){ keepCarry[o.tracking] = 1; });
     for(var oi=orders.length-1; oi>=0; oi--){
       var old = orders[oi];
       if(old && old.carried && !keepCarry[old.tracking]) orders.splice(oi, 1);
@@ -14890,9 +14896,19 @@ function aiDoActions(actions){
     var serverByTrack = {};
     window._accountTodayOrders.forEach(function(o){ serverByTrack[o.tracking] = o; });
     var localToday = (orders||[]).some(function(o){ return o.importedOn===today && !o.carried; });
+    var keptOpen = (orders||[]).filter(function(o){
+      return o && o.tracking && o.status!=='done' && o.status!=='oos' && o.importedOn && o.importedOn!==today;
+    });
     if(!orders.length || !localToday){
+      var seenLoad = {};
       orders = window._accountTodayOrders.slice();
-      orders.forEach(function(o){ if(aliasByTrack[o.tracking]) o.trackAliases = aliasByTrack[o.tracking]; });
+      orders.forEach(function(o){ seenLoad[o.tracking]=1; if(aliasByTrack[o.tracking]) o.trackAliases = aliasByTrack[o.tracking]; });
+      keptOpen.forEach(function(o){
+        if(seenLoad[o.tracking]) return;
+        o.carried = true;
+        if(!o.status) o.status = 'pending';
+        orders.push(o);
+      });
     } else {
       var seen = {};
       orders.forEach(function(o){
