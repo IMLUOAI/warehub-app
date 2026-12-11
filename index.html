@@ -1744,6 +1744,17 @@ function todayISO(){
   var d = new Date();
   return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 }
+function orderWorkDay(o){
+  var day = String((o && (o.importedOn || o.imported_at)) || '').slice(0,10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : '';
+}
+function isOpenWork(o){
+  if(!o || !o.tracking || o.status==='done' || o.status==='oos' || o.alreadyShipped) return false;
+  var day = orderWorkDay(o);
+  if(!day) return false;
+  var days = recentDayISOs(2);
+  return day===days[0] || day===days[1];
+}
 function recentDayISOs(n){
   var out = [];
   for(var i=0;i<(n||7);i++){
@@ -7177,7 +7188,8 @@ async function floorPoll(){
   results.forEach(function(result, idx){
     if(!result || !result.orders) return;
     result.orders.forEach(function(apiOrder){
-      var importedOn = days[idx];
+      var importedOn = String(apiOrder.imported_at||'').slice(0,10);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(importedOn)) importedOn = '';
       if(importedOn!==today && (importedOn!==days[1] || apiOrder.status==='done' || apiOrder.status==='oos')) return;
       rows.push({ apiOrder: apiOrder, importedOn: importedOn });
     });
@@ -7195,7 +7207,7 @@ async function floorPoll(){
       local.completedAt = apiOrder.completed_at || local.completedAt;
       if(!local.importedOn) local.importedOn = row.importedOn;
       local.carried = !!(local.importedOn && local.importedOn!==today);
-    } else if(row.importedOn===today || (apiOrder.status!=='done' && apiOrder.status!=='oos')) {
+    } else if(isOpenWork({ tracking: apiOrder.tracking, status: apiOrder.status, importedOn: row.importedOn })) {
       var added = {
         tracking: apiOrder.tracking, carrier: apiOrder.carrier, shelf: apiOrder.shelf||'',
         skus: apiOrder.skus||[], status: apiOrder.status||'pending',
@@ -14843,6 +14855,22 @@ function aiDoActions(actions){
       return;
     }
     if(result && result.inserted != null){
+      var droppedOld = 0;
+      var daysNow = recentDayISOs(2);
+      ((result.duplicates) || []).forEach(function(d){
+        if(!d || !d.tracking) return;
+        var day = String(d.imported_at||'').slice(0,10);
+        var old = /^\d{4}-\d{2}-\d{2}$/.test(day) && day!==daysNow[0] && day!==daysNow[1];
+        var closed = d.status==='done' || d.status==='oos';
+        if(!old && !closed) return;
+        for(var di=orders.length-1; di>=0; di--){
+          if(orders[di] && orders[di].tracking===d.tracking){ orders.splice(di,1); droppedOld++; }
+        }
+      });
+      if(droppedOld){
+        pm(droppedOld+' old label(s) were already in the account from an earlier day. Removed from today. Do not reship them.');
+        try { renderPackRemaining(); renderQueue(); renderExceptions(); } catch(e){}
+      }
       // Fetch back with API IDs so we can PATCH on complete
       var fresh = await apiCall('GET', '/api/orders?day='+encodeURIComponent(todayISO()));
       if(fresh && fresh.orders){
@@ -14942,22 +14970,14 @@ function aiDoActions(actions){
       var prev = byTrack[o.tracking];
       if(!prev || String(o.importedOn||'') >= String(prev.importedOn||'')) byTrack[o.tracking] = o;
     });
-    window._accountTodayOrders = Object.keys(byTrack).map(function(k){ return byTrack[k]; }).filter(function(o){
-      if(!o.status) o.status = 'pending';
-      if(!o.importedOn) return o.status!=='done' && o.status!=='oos';
-      return o.importedOn===today || (o.importedOn===yesterday && o.status!=='done' && o.status!=='oos');
-    });
+    window._accountTodayOrders = Object.keys(byTrack).map(function(k){ return byTrack[k]; }).filter(isOpenWork);
     window._accountTodayOrders.forEach(function(o){
-      o.carried = !!(o.importedOn && o.importedOn!==today);
+      o.carried = orderWorkDay(o)===yesterday;
       if(doneLocal[o.tracking] && o.status!=='done' && o.status!=='oos'){ o.status='done'; o.completedAt=doneLocal[o.tracking]; o.carried=false; }
     });
-    window._accountTodayOrders = window._accountTodayOrders.filter(function(o){
-      return !o.importedOn || o.importedOn===today || (o.carried && o.status!=='done' && o.status!=='oos');
-    });
+    window._accountTodayOrders = window._accountTodayOrders.filter(isOpenWork);
     window._carriedOpen = window._accountTodayOrders.filter(function(o){ return o.carried && o.status!=='done' && o.status!=='oos'; });
-    var keptOpen = (orders||[]).filter(function(o){
-      return o && o.tracking && o.status!=='done' && o.status!=='oos' && (!o.importedOn || o.importedOn!==today);
-    });
+    var keptOpen = (orders||[]).filter(function(o){ return isOpenWork(o) && orderWorkDay(o)===yesterday; });
     var keepCarry = {};
     window._carriedOpen.forEach(function(o){ keepCarry[o.tracking] = 1; });
     keptOpen.forEach(function(o){ keepCarry[o.tracking] = 1; });
@@ -14972,9 +14992,7 @@ function aiDoActions(actions){
     var serverByTrack = {};
     window._accountTodayOrders.forEach(function(o){ serverByTrack[o.tracking] = o; });
     var localToday = (orders||[]).some(function(o){ return o.importedOn===today && !o.carried; });
-    var keptOpen = (orders||[]).filter(function(o){
-      return o && o.tracking && o.status!=='done' && o.status!=='oos' && o.importedOn && o.importedOn!==today;
-    });
+    var keptOpen = (orders||[]).filter(function(o){ return isOpenWork(o) && orderWorkDay(o)===yesterday; });
     if(!orders.length || !localToday){
       var seenLoad = {};
       orders = window._accountTodayOrders.slice();
@@ -15682,7 +15700,7 @@ function renderExceptions(){
   }
   var openSource = (window._accountTodayOrders && window._accountTodayOrders.length) ? window._accountTodayOrders : (orders||[]);
   openSource.forEach(function(o){
-    if(o.status==='done' || o.status==='oos') return;
+    if(!isOpenWork(o)) return;
     bucket(o.carrier || exceptionCarrier(o.tracking)).open.push(o);
   });
   (window._skippedPages||[]).forEach(function(p){
@@ -15876,6 +15894,10 @@ function confirmExceptionOrder(tracking){
   var o = findOpenException(tracking);
   if(!o && window._accountTodayOrders) o = window._accountTodayOrders.find(function(x){ return x.tracking===tracking && x.status!=='done' && x.status!=='oos'; });
   if(!o) return;
+  if(!isOpenWork(o)){
+    alert('This label is not from today or yesterday. It was not marked packed. Do not reship it.');
+    return;
+  }
   if(!window.confirm('Mark '+tracking+' packed without a scan?')) return;
   markOrderPacked(o, 'MANUAL-CONFIRM');
   try { renderQueue(); } catch(e){}
@@ -15888,7 +15910,7 @@ function openExceptionOrders(){
   var list = [];
   source.concat(orders||[]).forEach(function(o){
     if(!o || !o.tracking || seen[o.tracking]) return;
-    if(o.status==='done' || o.status==='oos') return;
+    if(!isOpenWork(o)) return;
     seen[o.tracking] = 1;
     list.push(o);
   });
