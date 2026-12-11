@@ -3126,9 +3126,13 @@ async function parsePdf(file){
           imgSkip = cSkip.toDataURL('image/jpeg', 0.75);
           cSkip.width = 0; cSkip.height = 0;
         }
+        var skipText = words.map(function(w){ return w.text; }).join(' ');
+        var skipBest = whExtractBestTracking(skipText);
         window._skippedPages.push({
           pageNum: p,
-          tokens:  words.slice(0, 12).map(function(w){ return w.text; }),
+          tracking: skipBest ? skipBest.tracking : '',
+          carrier: skipBest ? skipBest.carrier : '',
+          tokens: words.map(function(w){ return w.text; }).filter(Boolean).slice(0, 60),
           img:     imgSkip
         });
         // Full word detail for EVERY skipped page (not just the first 3) —
@@ -7661,10 +7665,9 @@ function printViaIframe(css, bodyHtml, existingWin){
 // batch to print twice before.
 function warnBeforePrintDialog(){
   alert(
-    '⚠ Before you click Print:\n\n'
-    + 'If the printer doesn\'t respond right away, do NOT click Print again — '
-    + 'check your print queue/printer status first.\n\n'
-    + 'Clicking Print a second time will print this entire batch twice.'
+    'Labels print in stacks of 20.\n\n'
+    + 'If the Jadens printer stops, cancel that job. Do not press Resume.\n\n'
+    + 'Then type the last label number that actually came out. The next stack starts on the next label.'
   );
 }
 
@@ -7683,7 +7686,16 @@ function labelSkuOverlay(skus, shelf){
   return '<div class="label-sku-overlay">'+parts.join('&nbsp;&nbsp;|&nbsp;&nbsp;')+'</div>';
 }
 
-function printLabelsViaHiddenIframe(css, bodyHtml){
+function splitLabelPages(bodyHtml){
+  if(!bodyHtml || bodyHtml.indexOf('label-page')===-1) return [bodyHtml];
+  var pages = [];
+  bodyHtml.split(/(?=<div class="label-page")/).forEach(function(part){
+    if(part && part.indexOf('label-page')!==-1) pages.push(part);
+  });
+  return pages.length ? pages : [bodyHtml];
+}
+
+function printLabelChunk(css, bodyHtml, done){
   var old = document.getElementById('warehub-print-iframe');
   if(old) old.remove();
 
@@ -7701,20 +7713,84 @@ function printLabelsViaHiddenIframe(css, bodyHtml){
   function doPrint(){
     if(triggered) return;
     triggered = true;
-    try{
-      iframe.contentWindow.focus();
-      iframe.contentWindow.print();
-    }catch(e){
-      console.error('[Warehub print] iframe print() failed:', e);
-      pm('✗ Print failed to open — check console for details.');
-    }
-    // Give the print dialog time to actually open before removing the
-    // iframe out from under it.
-    setTimeout(function(){ try{ iframe.remove(); }catch(e){} }, 3000);
+    setTimeout(function(){
+      try{
+        iframe.contentWindow.focus();
+        iframe.contentWindow.print();
+      }catch(e){
+        console.error('[Warehub print] iframe print() failed:', e);
+        pm('✗ Print failed to open — check console for details.');
+      }
+      setTimeout(function(){ try{ iframe.remove(); }catch(e){} }, 400);
+      if(typeof done==='function') done();
+    }, 300);
   }
-  iframe.onload = function(){ setTimeout(doPrint, 400); };
-  // Firm backstop in case onload never fires, or fired before attaching.
-  setTimeout(function(){ doPrint(); }, 1500);
+  iframe.onload = doPrint;
+  setTimeout(doPrint, 1200);
+}
+
+function askLastLabelOut(total, suggested){
+  var raw = prompt(
+    'What was the LAST label number that came out of the printer?\n\n'
+    + 'Count from the start of this print. 1 is the first label, '+total+' is the last.\n'
+    + 'The next stack starts on the next number.\n\n'
+    + 'Cancel = stop and ask again next time.',
+    String(suggested)
+  );
+  if(raw===null) return null;
+  var n = parseInt(String(raw).replace(/[^0-9]/g,''), 10);
+  if(isNaN(n) || n<0) n = 0;
+  if(n>total) n = total;
+  return n;
+}
+
+function printLabelChunks(css, pages, start){
+  var CHUNK = 20;
+  if(start>=pages.length){
+    window._labelPrintLeft = null;
+    pm('✓ All '+pages.length+' labels were printed.');
+    return;
+  }
+  var end = Math.min(start + CHUNK, pages.length);
+  pm('Printing labels '+(start+1)+'–'+end+' of '+pages.length+'.');
+  printLabelChunk(css, pages.slice(start, end).join(''), function(){
+    var last = askLastLabelOut(pages.length, end);
+    if(last===null){
+      window._labelPrintLeft = { total: pages.length, next: start };
+      pm('Print stopped. Print again and enter the last label that came out.');
+      return;
+    }
+    window._labelPrintLeft = last>=pages.length ? null : { total: pages.length, next: last };
+    if(last>=pages.length){
+      pm('✓ All '+pages.length+' labels were printed.');
+      return;
+    }
+    if(last<start) last = start;
+    pm('Next stack starts at label '+(last+1)+'.');
+    printLabelChunks(css, pages, last);
+  });
+}
+
+function printLabelsViaHiddenIframe(css, bodyHtml){
+  var pages = splitLabelPages(bodyHtml);
+  if(pages.length<=1){
+    window._labelPrintLeft = null;
+    printLabelChunk(css, pages.join(''));
+    return;
+  }
+  var start = 0;
+  var left = window._labelPrintLeft;
+  if(left && left.total===pages.length && left.next<pages.length){
+    var typed = askLastLabelOut(pages.length, left.next);
+    if(typed===null) return;
+    start = typed;
+  }
+  if(start>=pages.length){
+    window._labelPrintLeft = null;
+    pm('Those labels are already printed.');
+    return;
+  }
+  printLabelChunks(css, pages, start);
 }
 
 var _msalInstance  = null;
@@ -15573,6 +15649,29 @@ function exceptionCarrier(value){
   }
   return c;
 }
+function exceptionTrackText(tracking){
+  return String(tracking||'').replace(/^FEDEX-/i,'');
+}
+function trackingLooksShort(carrier, tracking){
+  var t = exceptionTrackText(tracking);
+  var digits = t.replace(/\D/g,'');
+  if(/UPS/i.test(carrier||'') && t.length < 18) return true;
+  if(/USPS/i.test(carrier||'') && digits.length < 20) return true;
+  if(/FedEx/i.test(carrier||'') && digits.length < 12) return true;
+  if(/YANWEN|Yanwen/i.test(carrier||'') && t.length < 13) return true;
+  if(/GOFO/i.test(carrier||'') && t.length < 12) return true;
+  if(/SpeedX/i.test(carrier||'') && t.length < 10) return true;
+  return false;
+}
+function copyExceptionText(value){
+  var text = exceptionTrackText(decodeURIComponent(value||''));
+  if(!text) return;
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(function(){ pm('Copied '+text); }).catch(function(){ pm(text); });
+  } else {
+    pm(text);
+  }
+}
 function renderExceptions(){
   var body = document.getElementById('exceptions-body');
   if(!body) return;
@@ -15603,20 +15702,47 @@ function renderExceptions(){
     var col = '#4a6080';
     try { col = cc(car) || col; } catch(e){}
     function rowOpen(o){
-      var sku = (o.skus&&o.skus[0]&&o.skus[0].sku) || 'UNKNOWN';
+      var sku = (o.skus&&o.skus.length)
+        ? o.skus.map(function(s){
+            var name = (s&&s.sku) || '';
+            if(!name) return '';
+            var qty = parseInt(s.qty,10)||1;
+            return name+(qty>1?' ×'+qty:'');
+          }).filter(Boolean).join(' · ')
+        : 'UNKNOWN';
+      var shown = exceptionTrackText(o.tracking||'');
       var id = encodeURIComponent(o.tracking||'');
+      var shortNote = trackingLooksShort(o.carrier, o.tracking)
+        ? ' <span style="color:#fb7185;font-weight:700;">SHORT NUMBER</span>'
+        : '';
       return '<div style="padding:8px 0;border-bottom:1px solid var(--bdr);font-size:12px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;">'
-        + '<div><span style="color:#7dd3fc;font-weight:700;">'+escHtml(o.tracking||'')+'</span>'
+        + '<div><span style="color:#7dd3fc;font-weight:700;font-family:ui-monospace,monospace;">'+escHtml(shown)+'</span>'
+        + shortNote
         + ' <span style="color:#86efac;font-weight:700;">'+escHtml(sku)+'</span>'
         + ' <span style="color:#fbbf24;">'+escHtml(o.shelf||'no shelf')+'</span></div>'
         + '<div style="display:flex;gap:6px;">'
+        + '<button class="btn" onclick="copyExceptionText(\''+id+'\')">Copy</button>'
         + '<button class="btn" onclick="editExceptionOrder(decodeURIComponent(\''+id+'\'))">Edit</button>'
         + '<button class="btn" style="border-color:#fbbf24;color:#fbbf24;" onclick="markExceptionOutOfStock(decodeURIComponent(\''+id+'\'))">Out of stock</button>'
         + '<button class="btn" style="border-color:#86efac;color:#86efac;" onclick="confirmExceptionOrder(decodeURIComponent(\''+id+'\'))">Confirm packed</button>'
         + '</div></div>';
     }
     function rowUnread(p){
-      return '<div style="padding:6px 0;border-bottom:1px solid var(--bdr);font-size:12px;"><span style="color:#fb7185;font-weight:700;">Page '+escHtml(String(p.pageNum||''))+'</span> <span style="color:var(--td);">'+escHtml((p.tokens||[]).slice(0,8).join(' '))+'</span></div>';
+      var track = p.tracking || '';
+      if(!track && p.tokens && p.tokens.length){
+        var guessed = whExtractBestTracking(p.tokens.join(' '));
+        if(guessed) track = guessed.tracking;
+      }
+      var shown = exceptionTrackText(track);
+      var id = encodeURIComponent(track);
+      return '<div style="padding:6px 0;border-bottom:1px solid var(--bdr);font-size:12px;display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;">'
+        + '<div><span style="color:#fb7185;font-weight:700;">Page '+escHtml(String(p.pageNum||''))+'</span> '
+        + (shown
+          ? '<span style="color:#7dd3fc;font-family:ui-monospace,monospace;font-weight:700;">'+escHtml(shown)+'</span>'
+          : '<span style="color:var(--td);">No tracking number read on this page. The barcode was not recognized. Reprint it from Import.</span>')
+        + '</div>'
+        + (shown ? '<button class="btn" onclick="copyExceptionText(\''+id+'\')">Copy</button>' : '')
+        + '</div>';
     }
     function rowMiss(m){
       return '<div style="padding:6px 0;border-bottom:1px solid var(--bdr);font-size:12px;"><span style="color:#c4b5fd;">'+escHtml(m.at||'')+'</span> <span style="color:#e2e8f0;">'+escHtml(m.raw||'')+'</span></div>';
