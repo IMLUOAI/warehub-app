@@ -15760,10 +15760,15 @@ function renderExceptions(){
           : '<span style="color:var(--td);">No tracking number read on this page. The barcode was not recognized. Reprint it from Import.</span>')
         + '</div>'
         + (shown ? '<button class="btn" onclick="copyExceptionText(\''+id+'\')">Copy</button>' : '')
+        + '<button class="btn" style="border-color:#86efac;color:#86efac;" onclick="confirmUnreadException(\''+escHtml(String(p.pageNum||''))+'\',\''+id+'\')">Confirm packed</button>'
         + '</div>';
     }
     function rowMiss(m){
-      return '<div style="padding:6px 0;border-bottom:1px solid var(--bdr);font-size:12px;"><span style="color:#c4b5fd;">'+escHtml(m.at||'')+'</span> <span style="color:#e2e8f0;">'+escHtml(m.raw||'')+'</span></div>';
+      var id = encodeURIComponent(m.raw||'');
+      return '<div style="padding:6px 0;border-bottom:1px solid var(--bdr);font-size:12px;display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;">'
+        + '<div><span style="color:#c4b5fd;">'+escHtml(m.at||'')+'</span> <span style="color:#e2e8f0;font-family:ui-monospace,monospace;">'+escHtml(m.raw||'')+'</span></div>'
+        + '<button class="btn" style="border-color:#86efac;color:#86efac;" onclick="confirmMissedException(\''+id+'\')">Confirm packed</button>'
+        + '</div>';
     }
     return '<section style="border:1px solid '+col+';border-radius:8px;padding:12px;">'
       + '<div style="font-weight:800;margin-bottom:8px;color:'+col+';">'+escHtml(car)+'</div>'
@@ -15797,17 +15802,45 @@ function editExceptionOrder(tracking){
   renderExceptions();
 }
 function recordPackProof(order, raw, packer){
-  if(!order || !order.tracking || !window.warehubApi) return;
+  if(!order || !order.tracking || !window.warehubApi) return Promise.resolve(false);
   var name = (packer && packer.name) || (typeof currentPacker!=='undefined' && currentPacker && currentPacker.name) || '';
   var sku = (order.skus||[]).map(function(s){ return s.sku; }).filter(Boolean).join(', ');
-  window.warehubApi('POST', '/api/pack-proofs', {
-    tracking: order.tracking,
-    carrier: order.carrier || '',
+  var tracking = exceptionTrackText(order.tracking).replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+  if(tracking.length<8) return Promise.resolve(false);
+  return window.warehubApi('POST', '/api/pack-proofs', {
+    tracking: tracking,
+    carrier: order.carrier || dc(tracking) || '',
     packer: name,
     sku: sku,
-    raw: raw || '',
+    raw: raw || order.tracking || '',
     packed_at: order.packedAt || new Date().toISOString()
-  }).catch(function(){});
+  }).then(function(result){
+    return !!(result && !result.error);
+  }).catch(function(){ return false; });
+}
+async function confirmUnreadException(pageNum, tracking){
+  var shown = exceptionTrackText(decodeURIComponent(tracking||''));
+  var typed = prompt('Tracking number on this label. Find will save this.', shown);
+  if(typed===null) return;
+  typed = String(typed).replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+  if(typed.length<8){ alert('Enter the tracking number so Find can search it later.'); return; }
+  var saved = await recordPackProof({ tracking: typed, carrier: dc(typed), skus: [], packedAt: new Date().toISOString() }, 'UNREADABLE-CONFIRM', currentPacker);
+  if(!saved){ alert('The Find record was not saved. Stay signed in and try again.'); return; }
+  window._skippedPages = (window._skippedPages||[]).filter(function(p){ return String(p.pageNum)!==String(pageNum); });
+  renderExceptions();
+  pm('Saved to Find: '+typed);
+}
+async function confirmMissedException(raw){
+  var shown = exceptionTrackText(decodeURIComponent(raw||''));
+  var typed = prompt('Tracking number on this label. Find will save this.', shown);
+  if(typed===null) return;
+  typed = String(typed).replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+  if(typed.length<8){ alert('Enter the tracking number so Find can search it later.'); return; }
+  var saved = await recordPackProof({ tracking: typed, carrier: dc(typed), skus: [], packedAt: new Date().toISOString() }, shown || 'SCAN-MISS-CONFIRM', currentPacker);
+  if(!saved){ alert('The Find record was not saved. Stay signed in and try again.'); return; }
+  window._scanMisses = (window._scanMisses||[]).filter(function(m){ return m.raw!==decodeURIComponent(raw||''); });
+  renderExceptions();
+  pm('Saved to Find: '+typed);
 }
 async function findPackProof(){
   var box = document.getElementById('proof-hit');
@@ -15887,7 +15920,10 @@ function markOrderPacked(o, raw){
     if(a.tracking===o.tracking){ a.status='done'; a.completedAt=o.completedAt; }
   });
   if(window.apiCompleteOrder) window.apiCompleteOrder(o);
-  recordPackProof(o, raw, (typeof currentPacker!=='undefined' && currentPacker) ? currentPacker : null);
+  recordPackProof(o, raw, (typeof currentPacker!=='undefined' && currentPacker) ? currentPacker : null).then(function(saved){
+    if(!saved) pm('Packed on this screen, but the Find record was not saved.');
+    else pm('Saved to Find: '+exceptionTrackText(o.tracking));
+  });
   renderPackRemaining();
 }
 function confirmExceptionOrder(tracking){
