@@ -7677,9 +7677,9 @@ function printViaIframe(css, bodyHtml, existingWin){
 // batch to print twice before.
 function warnBeforePrintDialog(){
   alert(
-    'Labels print in stacks of 20.\n\n'
+    'This sends the whole batch in one print.\n\n'
     + 'If the Jadens printer stops, cancel that job. Do not press Resume.\n\n'
-    + 'Then type the last label number that actually came out. The next stack starts on the next label.'
+    + 'Then type the last label number that came out. The next print starts on the next label.'
   );
 }
 
@@ -7757,29 +7757,36 @@ function askLastLabelOut(total, suggested){
 }
 
 function printLabelChunks(css, pages, start){
-  var CHUNK = 20;
   if(start>=pages.length){
     window._labelPrintLeft = null;
     pm('✓ All '+pages.length+' labels were printed.');
     return;
   }
-  var end = Math.min(start + CHUNK, pages.length);
-  pm('Printing labels '+(start+1)+'–'+end+' of '+pages.length+'.');
-  printLabelChunk(css, pages.slice(start, end).join(''), function(){
-    var last = askLastLabelOut(pages.length, end);
-    if(last===null){
+  pm('Printing labels '+(start+1)+'–'+pages.length+' in one job.');
+  printLabelChunk(css, pages.slice(start).join(''), function(){
+    var finished = confirm(
+      'Did labels '+(start+1)+'–'+pages.length+' all come out?\n\n'
+      + 'OK = yes, this print is done.\n'
+      + 'Cancel = the printer stopped. You will type the last label that came out.'
+    );
+    if(finished){
+      window._labelPrintLeft = null;
+      pm('✓ All '+pages.length+' labels were printed.');
+      return;
+    }
+    var last = askLastLabelOut(pages.length, start);
+    if(last===null || last<=start){
       window._labelPrintLeft = { total: pages.length, next: start };
       pm('Print stopped. Print again and enter the last label that came out.');
       return;
     }
-    window._labelPrintLeft = last>=pages.length ? null : { total: pages.length, next: last };
     if(last>=pages.length){
+      window._labelPrintLeft = null;
       pm('✓ All '+pages.length+' labels were printed.');
       return;
     }
-    if(last<start) last = start;
-    pm('Next stack starts at label '+(last+1)+'.');
-    printLabelChunks(css, pages, last);
+    window._labelPrintLeft = { total: pages.length, next: last };
+    pm('Stopped after label '+last+'. Print again to send label '+(last+1)+' through '+pages.length+'.');
   });
 }
 
