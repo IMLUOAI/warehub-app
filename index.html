@@ -804,11 +804,46 @@ body.station-mode #pack-left{font-size:120px;}
           </div>
           <div id="connectors-list" style="margin-bottom:12px;"></div>
 
+          <div style="font-size:9px;letter-spacing:1.5px;color:var(--td);margin:20px 0 8px;border-top:1px solid var(--bdr);padding-top:16px;">EXTERNAL ORDERS API</div>
+          <div style="font-size:10px;color:var(--td);margin-bottom:8px;line-height:1.5;">
+            Any store or ERP can POST paid orders with the API key above. The key decides the account. Nothing here is tied to one website.
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:8px;">
+            <input id="ext-show" type="checkbox" onchange="saveExternalSettings()"/>
+            Show External Orders in the menu
+          </label>
+          <input id="ext-label" type="text" placeholder="Section name, for example Website Orders" onchange="saveExternalSettings()" style="width:100%;padding:8px 10px;font-size:12px;border-radius:7px;margin-bottom:8px;background:var(--bg,#0a0f18);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>
+          <div style="font-size:10px;color:var(--td);margin-bottom:6px;">POST https://api.wareplatform.com/api/v1/orders</div>
+          <pre id="ext-sample" style="font-size:10px;color:var(--td);line-height:1.5;font-family:monospace;background:var(--bg,#0a0f18);padding:10px;border-radius:6px;white-space:pre-wrap;margin:0 0 8px;">Header: X-API-Key: wh_live_…
+{
+  "orders": [{
+    "source": "website",
+    "externalId": "order-1042",
+    "externalOrderNumber": "1042",
+    "buyerName": "Jane Doe",
+    "buyerEmail": "jane@example.com",
+    "shipAddress": "123 Main St",
+    "shipCity": "Plano",
+    "shipState": "TX",
+    "shipZip": "75074",
+    "orderTotalCents": 1000,
+    "currency": "USD",
+    "paidAt": "2026-12-15T18:40:00Z",
+    "note": "",
+    "skus": [{ "sku": "SKU-1", "qty": 1 }]
+  }]
+}</pre>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" onclick="copyExternalSample()" style="padding:8px 12px;font-size:11px;font-weight:700;border-radius:7px;cursor:pointer;background:transparent;border:1px solid var(--bdr);color:var(--tx);font-family:inherit;">Copy example</button>
+            <button type="button" onclick="sendExternalTestOrder()" style="padding:8px 12px;font-size:11px;font-weight:700;border-radius:7px;cursor:pointer;background:var(--cy,#818cf8);border:none;color:#0a0f18;font-family:inherit;">Send test order</button>
+          </div>
+          <div style="font-size:10px;color:var(--td);margin-top:8px;">Fields: source, externalId, externalOrderNumber, buyerName, buyerEmail, shipAddress, shipCity, shipState, shipZip, orderTotalCents, currency, paidAt, note, skus. Tracking is optional until a label exists. The same externalId sent again does not create a second order.</div>
+
           <div style="font-size:9px;letter-spacing:1.5px;color:var(--td);margin:20px 0 8px;border-top:1px solid var(--bdr);padding-top:16px;">API REFERENCE</div>
           <div style="font-size:10px;color:var(--td);line-height:1.7;font-family:monospace;background:var(--bg,#0a0f18);padding:10px;border-radius:6px;">
             GET  /api/v1/orders?status=pending<br/>
-            POST /api/v1/orders  { orders: [{tracking, carrier, skus}] }<br/>
-            PATCH /api/v1/orders/:id  { status: "done" }<br/>
+            POST /api/v1/orders  { orders: [{source, externalId, buyerName, skus}] }<br/>
+            PATCH /api/v1/orders/:id  { tracking, carrier, status: "done" }<br/>
             <span style="opacity:0.7;">Header: X-API-Key: wh_live_...</span>
           </div>
         </div>
@@ -981,6 +1016,7 @@ body.station-mode #pack-left{font-size:120px;}
     <button class="tab" data-view="manager" onclick="gv('manager')" data-i18n="nav_packers">Packers</button>
     <button class="tab" data-view="pack" onclick="gv('pack')" data-i18n="nav_pack">Pack Station</button>
     <button class="tab" data-view="exceptions" onclick="gv('exceptions')" data-i18n="nav_exceptions">Exceptions</button>
+    <button class="tab" id="external-tab" data-view="external" onclick="gv('external')" style="display:none;">External Orders <span id="external-badge" style="display:none;margin-left:4px;background:#f59e0b;color:#111;border-radius:8px;padding:0 6px;font-size:10px;"></span></button>
     <div class="more-wrap">
       <button class="tab" id="more-tab" data-view="more" type="button" onclick="gv('more')" data-i18n="nav_more">More</button>
     </div>
@@ -990,6 +1026,7 @@ body.station-mode #pack-left{font-size:120px;}
 <div id="app" style="display:none;">
   <div id="view-more" class="view" style="display:flex;flex-direction:column;padding:16px 18px;gap:10px;overflow-y:auto;">
     <div style="font-size:18px;font-weight:700;margin-bottom:4px;">More</div>
+    <button class="more-link" id="external-more" type="button" onclick="gv('external')" style="display:none;">External Orders<span>Paid orders sent in by a store or ERP</span></button>
     <button class="more-link" type="button" onclick="gv('dash')">Dashboard<span>Today's orders, packers, and carriers</span></button>
     <button class="more-link" type="button" onclick="gv('locations')">Locations<span>Bins, SKUs, and learned pairs</span></button>
     <button class="more-link" type="button" onclick="gv('receiving')">Receiving<span>Stock that just came in</span></button>
@@ -1006,6 +1043,22 @@ body.station-mode #pack-left{font-size:120px;}
       <div id="owner-mail-status" style="font-size:12px;color:var(--td);margin-top:8px;"></div>
     </div>
   </div>
+  <div id="view-external" class="view" style="display:flex;flex-direction:column;padding:16px 18px;gap:12px;overflow-y:auto;">
+    <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;">
+      <div>
+        <div style="font-size:10px;letter-spacing:3px;color:var(--td);">STORE AND ERP</div>
+        <div id="external-title" style="font-size:18px;font-weight:700;">External Orders</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <select id="external-filter" onchange="renderExternalOrders()" style="padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font:inherit;">
+          <option value="">All channels</option>
+        </select>
+        <button type="button" class="btn" onclick="renderExternalOrders()">Refresh</button>
+      </div>
+    </div>
+    <div id="external-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+  </div>
+
   <div id="view-exceptions" class="view" style="display:flex;flex-direction:column;padding:16px 18px;gap:14px;overflow-y:auto;">
     <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;">
       <div>
@@ -1722,11 +1775,11 @@ function gv(name){
   if(name==='devpanel'){ devRender(); }
   document.querySelectorAll('.tab').forEach(function(b){ if(b.dataset.view===name) b.classList.add('on'); });
   var moreTab = document.getElementById('more-tab');
-  if(moreTab && {dash:1,locations:1,receiving:1,returns:1,vehicle:1,fba:1,more:1}[name]) moreTab.classList.add('on');
+  if(moreTab && {dash:1,locations:1,receiving:1,returns:1,vehicle:1,fba:1,more:1,external:1}[name]) moreTab.classList.add('on');
   var moreMenu = document.getElementById('more-menu');
   if(moreMenu) moreMenu.style.display = 'none';
   if(name==='manager'){ renderManagerPanel(); renderPackerPanel(); renderAssignPanel(); }
-  if(name==='pack')   { if(window.apiLoadOrders) window.apiLoadOrders(); renderPackRemaining(); renderQueue(); renderActive(); showLoginOrPack(); renderReplacementSheet(); if(typeof renderPairTable==='function') renderPairTable(); setTimeout(function(){var el=document.getElementById('login-scan-in');if(el)el.focus();},100); }
+  if(name==='pack')   { if(window.apiLoadOrders) window.apiLoadOrders(true); renderPackRemaining(); renderQueue(); renderActive(); showLoginOrPack(); renderReplacementSheet(); if(typeof renderPairTable==='function') renderPairTable(); setTimeout(function(){var el=document.getElementById('login-scan-in');if(el)el.focus();},100); }
   if(name==='dash')   renderDash();
   if(name==='payroll') renderProductivity();
   if(name==='returns'){ renderReturnsList(); renderReturnsStats(); returnsPopulateLocationList(); setTimeout(function(){var el=document.getElementById('return-scan-in');if(el)el.focus();},100); }
@@ -1738,6 +1791,7 @@ function gv(name){
   if(name==='receiving'){ recvInitView(); }
   if(name==='import'){ dzUpdateNeonDate(); }
   if(name==='exceptions'){ renderExceptions(); if(typeof renderReplacementSheet==='function') renderReplacementSheet(); }
+  if(name==='external'){ renderExternalOrders(); }
 }
 
 function todayISO(){
@@ -1748,12 +1802,218 @@ function orderWorkDay(o){
   var day = String((o && (o.importedOn || o.imported_at)) || '').slice(0,10);
   return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : '';
 }
+function isExternalOrder(o){
+  if(!o) return false;
+  var src = String(o.source || 'label').toLowerCase();
+  return (src && src !== 'label') || !!o.externalId;
+}
+function orderKey(o){
+  if(!o) return '';
+  if(o.tracking) return 't:'+o.tracking;
+  if(o.externalId) return 'e:'+o.externalId;
+  if(o.apiId) return 'i:'+o.apiId;
+  return '';
+}
 function isOpenWork(o){
-  if(!o || !o.tracking || o.status==='done' || o.status==='oos' || o.alreadyShipped) return false;
+  if(!o || o.status==='done' || o.status==='oos' || o.alreadyShipped) return false;
+  if(isExternalOrder(o)) return true;
+  if(!o.tracking) return false;
   var day = orderWorkDay(o);
   if(!day) return false;
   var days = recentDayISOs(2);
   return day===days[0] || day===days[1];
+}
+function externalSettings(){
+  return window._externalSettings || { enabled:false, hidden:false, label:'External Orders' };
+}
+function refreshExternalNav(){
+  var s = externalSettings();
+  var list = (window._accountTodayOrders||[]).concat(orders||[]).filter(isExternalOrder);
+  var seen = {};
+  var pending = 0;
+  list.forEach(function(o){
+    var key = orderKey(o);
+    if(!key || seen[key]) return;
+    seen[key] = 1;
+    if(o.status!=='done' && o.status!=='oos') pending++;
+  });
+  window._externalPending = pending;
+  var show = !s.hidden && (s.enabled || pending>0);
+  var tab = document.getElementById('external-tab');
+  var more = document.getElementById('external-more');
+  var title = s.label || 'External Orders';
+  if(tab){
+    tab.style.display = show ? '' : 'none';
+    tab.childNodes[0].textContent = title+' ';
+  }
+  if(more){
+    more.style.display = show ? '' : 'none';
+    more.firstChild.textContent = title;
+  }
+  var badge = document.getElementById('external-badge');
+  if(badge){
+    badge.style.display = pending ? '' : 'none';
+    badge.textContent = pending ? String(pending) : '';
+  }
+  var heading = document.getElementById('external-title');
+  if(heading) heading.textContent = title;
+}
+function saveExternalSettings(){
+  var show = document.getElementById('ext-show');
+  var labelEl = document.getElementById('ext-label');
+  var enabled = !!(show && show.checked);
+  window._externalSettings = {
+    enabled: enabled,
+    hidden: !enabled,
+    label: (labelEl && labelEl.value.trim()) || 'External Orders'
+  };
+  if(window.apiSaveSettings) window.apiSaveSettings({ external_orders: window._externalSettings });
+  refreshExternalNav();
+}
+function fillExternalSettingsForm(){
+  var s = externalSettings();
+  var show = document.getElementById('ext-show');
+  var labelEl = document.getElementById('ext-label');
+  if(show) show.checked = !!s.enabled;
+  if(labelEl && document.activeElement!==labelEl) labelEl.value = s.label || '';
+}
+function copyExternalSample(){
+  var el = document.getElementById('ext-sample');
+  var text = el ? el.textContent : '';
+  if(navigator.clipboard && text) navigator.clipboard.writeText(text);
+}
+async function sendExternalTestOrder(){
+  if(!window.warehubApi){ alert('Sign in first.'); return; }
+  var result = await window.warehubApi('POST', '/api/external-orders/test', {}).catch(function(e){ return { error: e.message }; });
+  if(!result || result.error){ alert((result && result.error) || 'Test order was not created.'); return; }
+  if(window.apiLoadOrders) await window.apiLoadOrders(true);
+  refreshExternalNav();
+  gv('external');
+}
+function externalMoney(cents, currency){
+  if(cents==null || cents==='') return '';
+  var n = Number(cents);
+  if(!isFinite(n)) return '';
+  return (currency || 'USD')+' '+(n/100).toFixed(2);
+}
+function skuKnown(sku){
+  var data = window._inventoryData;
+  if(!data || typeof data !== 'object') return true;
+  var any = false, found = false, want = String(sku||'').toUpperCase();
+  Object.keys(data).forEach(function(loc){
+    ((data[loc]||{}).skus||[]).forEach(function(s){
+      if(!s || !s.sku) return;
+      any = true;
+      if(String(s.sku).toUpperCase()===want) found = true;
+    });
+  });
+  return !any || found;
+}
+function renderExternalOrders(){
+  var box = document.getElementById('external-list');
+  var filterEl = document.getElementById('external-filter');
+  if(!box) return;
+  var all = [];
+  var seen = {};
+  (window._accountTodayOrders||[]).concat(orders||[]).forEach(function(o){
+    if(!isExternalOrder(o)) return;
+    var key = orderKey(o);
+    if(!key || seen[key]) return;
+    seen[key] = 1;
+    all.push(o);
+  });
+  all.sort(function(a,b){ return String(b.paidAt||b.importedOn||'').localeCompare(String(a.paidAt||a.importedOn||'')); });
+  var sources = {};
+  all.forEach(function(o){ sources[o.source||'external'] = 1; });
+  if(filterEl){
+    var current = filterEl.value;
+    var opts = '<option value="">All channels</option>';
+    Object.keys(sources).sort().forEach(function(src){ opts += '<option value="'+src+'">'+src+'</option>'; });
+    filterEl.innerHTML = opts;
+    filterEl.value = sources[current] || current==='' ? current : '';
+  }
+  var want = filterEl ? filterEl.value : '';
+  var rows = want ? all.filter(function(o){ return (o.source||'external')===want; }) : all;
+  if(!rows.length){
+    box.innerHTML = '<div style="color:var(--td);font-size:13px;">No external orders yet. Turn the section on under API Access, or send a test order.</div>';
+    refreshExternalNav();
+    return;
+  }
+  box.innerHTML = rows.map(function(o){
+    var id = o.apiId || '';
+    var addr = [o.shipAddress, [o.shipCity, o.shipState, o.shipZip].filter(Boolean).join(' ')].filter(Boolean).join('\n');
+    var skus = (o.skus||[]).map(function(s){
+      var name = (s&&s.sku)||'';
+      var qty = parseInt(s.qty,10)||1;
+      var flag = skuKnown(name) ? '' : ' <span style="color:#fb7185;">unmatched</span>';
+      return name+(qty>1?' ×'+qty:'')+flag;
+    }).join(' · ') || 'No SKU';
+    var money = externalMoney(o.orderTotalCents, o.currency);
+    var when = o.paidAt ? new Date(o.paidAt).toLocaleString() : (o.importedOn||'');
+    var status = o.status==='done' ? 'Packed' : 'Pending';
+    var track = o.tracking
+      ? '<div style="font-family:ui-monospace,monospace;">'+escHtml(o.tracking)+' · '+escHtml(o.carrier||'')+'</div>'
+      : '<div style="color:var(--td);">No label yet</div>';
+    return '<section style="border:1px solid var(--bdr);border-radius:10px;padding:12px;background:var(--sur);">'
+      + '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">'
+      + '<div><div style="font-weight:800;">'+escHtml(o.buyerName||'Buyer')+'</div>'
+      + '<div style="font-size:12px;color:var(--td);">'+escHtml(o.buyerEmail||'')+'</div></div>'
+      + '<div style="text-align:right;"><div style="font-weight:800;color:'+(o.status==='done'?'var(--gn)':'#f59e0b')+';">'+status+'</div>'
+      + '<div style="font-size:12px;">'+escHtml(String(o.source||'external').toUpperCase())+(o.externalOrderNumber?' · #'+escHtml(o.externalOrderNumber):'')+'</div></div></div>'
+      + '<div style="margin-top:8px;font-weight:700;">'+escHtml(o.shipCity||'')+(o.shipState?' '+escHtml(o.shipState):'')+(o.shipZip?' '+escHtml(o.shipZip):'')+'</div>'
+      + '<div style="white-space:pre-wrap;font-size:13px;">'+escHtml(addr)+'</div>'
+      + '<div style="margin-top:6px;">'+skus+'</div>'
+      + (o.note ? '<div style="margin-top:6px;color:var(--td);">Note: '+escHtml(o.note)+'</div>' : '')
+      + '<div style="margin-top:6px;font-size:12px;">'+escHtml(when)+(money?' · '+escHtml(money):'')+'</div>'
+      + '<div style="margin-top:4px;font-size:11px;color:var(--td);font-family:ui-monospace,monospace;">'+escHtml(o.externalId||'')+'</div>'
+      + '<div style="margin-top:8px;">'+track+'</div>'
+      + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">'
+      + '<input id="ext-track-'+escHtml(id)+'" placeholder="Tracking number" value="'+escHtml(o.tracking||'')+'" style="flex:1;min-width:160px;padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font:inherit;"/>'
+      + '<select id="ext-car-'+escHtml(id)+'" style="padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font:inherit;">'
+      + ['','USPS','UPS','FedEx','Other'].map(function(c){ return '<option'+(o.carrier===c?' selected':'')+'>'+c+'</option>'; }).join('')
+      + '</select>'
+      + '<button type="button" class="btn" onclick="saveExternalTracking(\''+escHtml(id)+'\')">Save</button>'
+      + '<button type="button" class="btn" onclick="printExternalSlip(\''+escHtml(id)+'\')">Print slip</button>'
+      + (String(o.source)==='test' ? '<button type="button" class="btn" onclick="deleteExternalOrder(\''+escHtml(id)+'\')">Delete test</button>' : '')
+      + '</div></section>';
+  }).join('');
+  refreshExternalNav();
+}
+async function saveExternalTracking(id){
+  var trackEl = document.getElementById('ext-track-'+id);
+  var carEl = document.getElementById('ext-car-'+id);
+  var tracking = trackEl ? trackEl.value.trim() : '';
+  var carrier = carEl ? carEl.value : '';
+  if(!tracking){ alert('Enter the tracking number from the label.'); return; }
+  if(!window.warehubApi){ alert('Sign in first.'); return; }
+  var result = await window.warehubApi('PATCH', '/api/orders/'+encodeURIComponent(id), { tracking: tracking, carrier: carrier }).catch(function(e){ return { error: e.message }; });
+  if(!result || result.error){ alert((result && result.error) || 'The tracking number was not saved.'); return; }
+  if(window.apiLoadOrders) await window.apiLoadOrders(true);
+  renderExternalOrders();
+  if(typeof renderQueue==='function') renderQueue();
+}
+async function deleteExternalOrder(id){
+  if(!confirm('Delete this test order?')) return;
+  if(!window.warehubApi) return;
+  await window.warehubApi('DELETE', '/api/orders/'+encodeURIComponent(id)).catch(function(){});
+  if(window.apiLoadOrders) await window.apiLoadOrders(true);
+  renderExternalOrders();
+}
+function printExternalSlip(id){
+  var o = (window._accountTodayOrders||[]).concat(orders||[]).find(function(x){ return x.apiId===id; });
+  if(!o) return;
+  var skus = (o.skus||[]).map(function(s){ return (s.sku||'')+' × '+(s.qty||1); }).join('<br>');
+  var html = '<div style="font-family:sans-serif;padding:24px;color:#111;">'
+    + '<h1 style="font-size:22px;margin:0 0 8px;">Packing slip</h1>'
+    + '<div>'+escHtml(o.buyerName||'')+'</div>'
+    + '<div>'+escHtml(o.buyerEmail||'')+'</div>'
+    + '<div style="white-space:pre-wrap;margin:8px 0;">'+escHtml([o.shipAddress,[o.shipCity,o.shipState,o.shipZip].filter(Boolean).join(' ')].filter(Boolean).join('\n'))+'</div>'
+    + '<div style="font-size:18px;font-weight:700;margin:12px 0;">'+escHtml(skus)+'</div>'
+    + '<div>'+escHtml(externalMoney(o.orderTotalCents, o.currency))+'</div>'
+    + '<div>'+escHtml(o.externalOrderNumber?('#'+o.externalOrderNumber):'')+' '+escHtml(o.source||'')+'</div>'
+    + (o.note?'<div>Note: '+escHtml(o.note)+'</div>':'')
+    + '</div>';
+  printLabelChunk('body{margin:0;}', html);
 }
 function recentDayISOs(n){
   var out = [];
@@ -6275,6 +6535,7 @@ function apiAccessOpen(){
   apiKeysRender();
   webhooksRender();
   connectorsRender();
+  fillExternalSettingsForm();
 }
 function apiAccessClose(){
   var m = document.getElementById('api-access-modal');
@@ -6953,13 +7214,14 @@ function renderQueue(){
     return '<div class="qrow pending" style="border-left:3px solid '+col+';">'
       +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">'
         +'<div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px;">'
-          +'<span class="bdg" style="color:'+col+';border-color:'+col+';font-size:8px;">'+packCarrierName(o.carrier)+'</span>'
+          +'<span class="bdg" style="color:'+col+';border-color:'+col+';font-size:8px;">'+(isExternalOrder(o) ? String(o.source||'external').toUpperCase() : packCarrierName(o.carrier))+'</span>'
+          +(isExternalOrder(o)?'<span style="font-size:7px;padding:1px 5px;border:1px solid #f59e0b;color:#f59e0b;border-radius:2px;margin-left:4px;">WEBSITE</span>':'')
           +(o.carried?'<span style="font-size:7px;padding:1px 5px;border:1px solid var(--am);color:var(--am);border-radius:2px;margin-left:4px;">FROM '+(o.importedOn||'EARLIER')+'</span>':'')
           +fdxBadge
         +'</div>'
         +(assignedP?'<span style="font-size:8px;color:'+packerColor(assignedP)+';">'+assignedP.name+'</span>':'')
       +'</div>'
-      +'<div style="font-size:9px;color:var(--cy);word-break:break-all;margin-bottom:2px;">'+o.tracking+'</div>'
+      +'<div style="font-size:9px;color:var(--cy);word-break:break-all;margin-bottom:2px;">'+(o.tracking || (o.buyerName ? o.buyerName+' · no label yet' : 'No label yet'))+'</div>'
       +'<div style="font-size:8px;color:var(--td);">'+(o.shelf||'')+(o.skus&&o.skus.length?' · '+(o.skus[0].sku):'')+'</div>'
       +'</div>';
   }).join('');
@@ -7679,6 +7941,51 @@ function warnBeforePrintDialog(){
   // WAREHUB_PRINT_ONE_PASS
 }
 
+function askLastLabelOut(total, suggested){
+  var raw = prompt(
+    'The printer stopped. What was the LAST label number that came out?\n\n'
+    + '1 is the first label. '+total+' is the last.\n'
+    + 'Only the labels after that number will print.\n\n'
+    + 'Cancel = do not print.',
+    String(suggested||0)
+  );
+  if(raw===null) return null;
+  var n = parseInt(String(raw).replace(/[^0-9]/g,''), 10);
+  if(isNaN(n) || n<0) n = 0;
+  if(n>total) n = total;
+  return n;
+}
+
+function printLabelsViaHiddenIframe(css, bodyHtml){
+  var pages = splitLabelPages(bodyHtml);
+  if(pages.length<=1){
+    window._labelJobSent = 0;
+    printLabelChunk(css, pages.join(''));
+    return;
+  }
+  var start = 0;
+  if(window._labelJobSent===pages.length){
+    var reprint = confirm(
+      'These '+pages.length+' labels were already sent to the printer.\n\n'
+      + 'OK = print the whole batch again.\n'
+      + 'Cancel = the printer stopped. You will type the last label that came out.'
+    );
+    if(!reprint){
+      var last = askLastLabelOut(pages.length, 0);
+      if(last===null) return;
+      if(last>=pages.length){
+        window._labelJobSent = 0;
+        pm('Those labels are already printed.');
+        return;
+      }
+      start = last;
+    }
+  }
+  window._labelJobSent = pages.length;
+  pm('Printing labels '+(start+1)+'–'+pages.length+' in one job.');
+  printLabelChunk(css, pages.slice(start).join(''));
+}
+
 // Builds a large, bold SKU + location banner overlaid on a printed label —
 // on some carriers' original label templates, BOTH the SKU and shelf
 // location text are genuinely tiny and hard to read on the warehouse
@@ -7735,53 +8042,6 @@ function printLabelChunk(css, bodyHtml, done){
   }
   iframe.onload = doPrint;
   setTimeout(doPrint, 1200);
-}
-
-function askLastLabelOut(total, suggested){
-  var raw = prompt(
-    'The printer stopped. What was the LAST label number that came out?\n\n'
-    + '1 is the first label. '+total+' is the last.\n'
-    + 'Only the labels after that number will print.\n\n'
-    + 'Cancel = do not print.',
-    String(suggested||0)
-  );
-  if(raw===null) return null;
-  var n = parseInt(String(raw).replace(/[^0-9]/g,''), 10);
-  if(isNaN(n) || n<0) n = 0;
-  if(n>total) n = total;
-  return n;
-}
-
-
-
-function printLabelsViaHiddenIframe(css, bodyHtml){
-  var pages = splitLabelPages(bodyHtml);
-  if(pages.length<=1){
-    window._labelJobSent = 0;
-    printLabelChunk(css, pages.join(''));
-    return;
-  }
-  var start = 0;
-  if(window._labelJobSent===pages.length){
-    var reprint = confirm(
-      'These '+pages.length+' labels were already sent to the printer.\n\n'
-      + 'OK = print the whole batch again.\n'
-      + 'Cancel = the printer stopped. You will type the last label that came out.'
-    );
-    if(!reprint){
-      var last = askLastLabelOut(pages.length, 0);
-      if(last===null) return;
-      if(last>=pages.length){
-        window._labelJobSent = 0;
-        pm('Those labels are already printed.');
-        return;
-      }
-      start = last;
-    }
-  }
-  window._labelJobSent = pages.length;
-  pm('Printing labels '+(start+1)+'–'+pages.length+' in one job.');
-  printLabelChunk(css, pages.slice(start).join(''));
 }
 
 var _msalInstance  = null;
@@ -14878,12 +15138,15 @@ function aiDoActions(actions){
 
   function mergeAccountOrdersIntoScreen(){
     (window._accountTodayOrders||[]).forEach(function(o){
-      if(!o || !o.tracking) return;
-      if((orders||[]).some(function(x){ return x.tracking===o.tracking; })) return;
+      if(!o) return;
+      var key = orderKey(o);
+      if(!key) return;
+      if((orders||[]).some(function(x){ return orderKey(x)===key; })) return;
       orders.push(o);
     });
     if(typeof renderPackRemaining==='function') renderPackRemaining();
     if(typeof renderQueue==='function') renderQueue();
+    if(typeof refreshExternalNav==='function') refreshExternalNav();
   }
   window.accountOrderFromApi = accountOrderFromApi;
 
@@ -14908,11 +15171,24 @@ function aiDoActions(actions){
     var importedOn = String(o.imported_at||'').slice(0,10);
     if(!/^\d{4}-\d{2}-\d{2}$/.test(importedOn)) importedOn = null;
     return {
-      tracking: o.tracking, carrier: o.carrier, shelf: o.shelf||'',
+      tracking: o.tracking || '', carrier: o.carrier || '', shelf: o.shelf||'',
       skus: o.skus||[], status: o.status||'pending',
       assignedTo: o.assigned_to||null, packedBy: o.packed_by||null,
       completedAt: o.completed_at||null, apiId: o.id,
       importedOn: importedOn,
+      source: o.source || 'label',
+      externalId: o.external_id || '',
+      externalOrderNumber: o.external_order_number || '',
+      buyerName: o.buyer_name || '',
+      buyerEmail: o.buyer_email || '',
+      shipAddress: o.ship_address || '',
+      shipCity: o.ship_city || '',
+      shipState: o.ship_state || '',
+      shipZip: o.ship_zip || '',
+      orderTotalCents: o.order_total_cents,
+      currency: o.currency || 'USD',
+      paidAt: o.paid_at || '',
+      note: o.note || '',
       orderStartTime: null, orderEndTime: null
     };
   }
@@ -14945,14 +15221,25 @@ function aiDoActions(actions){
     } catch(e){}
     var byTrack = {};
     mapped.forEach(function(o){
-      if(!o || !o.tracking) return;
-      var prev = byTrack[o.tracking];
-      if(!prev || String(o.importedOn||'') >= String(prev.importedOn||'')) byTrack[o.tracking] = o;
+      var key = orderKey(o);
+      if(!key) return;
+      var prev = byTrack[key];
+      if(!prev || String(o.importedOn||'') >= String(prev.importedOn||'')) byTrack[key] = o;
     });
     window._accountTodayOrders = Object.keys(byTrack).map(function(k){ return byTrack[k]; }).filter(isOpenWork);
     window._accountTodayOrders.forEach(function(o){
-      o.carried = orderWorkDay(o)===yesterday;
-      if(doneLocal[o.tracking] && o.status!=='done' && o.status!=='oos'){ o.status='done'; o.completedAt=doneLocal[o.tracking]; o.carried=false; }
+      o.carried = !isExternalOrder(o) && orderWorkDay(o)===yesterday;
+      if(o.tracking && doneLocal[o.tracking] && o.status!=='done' && o.status!=='oos'){
+        o.status = doneLocal[o.tracking]==='oos' ? 'oos' : 'done';
+        o.completedAt = o.completedAt || doneLocal[o.tracking];
+        o.carried = false;
+        if(o.apiId){
+          apiCall('PATCH', '/api/orders/'+o.apiId, {
+            status: o.status,
+            completed_at: new Date().toISOString()
+          }).catch(function(){});
+        }
+      }
     });
     window._accountTodayOrders = window._accountTodayOrders.filter(isOpenWork);
     window._carriedOpen = window._accountTodayOrders.filter(function(o){ return o.carried && o.status!=='done' && o.status!=='oos'; });
@@ -14999,6 +15286,7 @@ function aiDoActions(actions){
       mergeAccountOrdersIntoScreen();
     }
     refreshAfterPack();
+    if(typeof refreshExternalNav==='function') refreshExternalNav();
   };
 
   // Patch initOrders to sync after import
@@ -15309,6 +15597,9 @@ function aiDoActions(actions){
       writeScopedCompany(window._companyInfo);
     }
     if(typeof applyBrandLogo === 'function') applyBrandLogo();
+    if(s.external_orders && typeof s.external_orders === 'object') window._externalSettings = s.external_orders;
+    if(typeof fillExternalSettingsForm === 'function') fillExternalSettingsForm();
+    if(typeof refreshExternalNav === 'function') refreshExternalNav();
     var me = window._clerkUser && window._clerkUser.id;
     window._inventoryData = (s.rack_inventory && typeof s.rack_inventory === 'object') ? s.rack_inventory : {};
     window._inventoryOwner = me;
