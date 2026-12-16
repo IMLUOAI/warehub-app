@@ -3813,6 +3813,19 @@ function extractOrder(words, pageH, pageW){
   }
   addAlias(tracking);
   if(zMatch) addAlias(zMatch[0]);
+  var gsRows = {};
+  words.forEach(function(w){
+    var rk = Math.round((w.top||0)/4)*4;
+    if(!gsRows[rk]) gsRows[rk] = [];
+    gsRows[rk].push(w);
+  });
+  var gs = groundSaverCodes(words, gsRows, Object.keys(gsRows).map(Number));
+  if(gs.ups) addAlias(gs.ups);
+  if(gs.usps) addAlias(gs.usps);
+  if(gs.usps && (gs.ups || /GROUNDSAVER|PARCELSELECT|USPSTRACKING/i.test(pageCompact))){
+    tracking = gs.usps;
+    carrier = 'UPS';
+  }
   var uspsNums = pageCompact.match(/9\d{19,25}/g) || [];
   uspsNums.forEach(addAlias);
   // FedEx linear barcode is usually 34 digits. Ground GSN keeps the unique
@@ -5913,6 +5926,23 @@ function doScan(raw){
 
   if(packState==='verify-items' && activeOrder){
     applyItemScan(scanned);
+    return;
+  }
+
+  var scanCompact = scanned.replace(/[^A-Z0-9]/g,'');
+  var scanIsTracking = /1Z[A-Z0-9]{14,18}/.test(scanCompact)
+    || /9\d{19,29}/.test(scanCompact)
+    || /(96\d{18,24}|61\d{17,22}|7[245]\d{14,20}|GFUS[A-Z0-9]{8,}|SPX[A-Z0-9]{6,}|SDX[A-Z0-9]{6,}|YWE\d{8,}|UUS[A-Z0-9]{8,}|TBA\d{8,}|GM\d{16,}|JD\d{18,})/.test(scanCompact);
+  if(!scanIsTracking){
+    var scanCands = whExtractTrackingCandidates(scanned);
+    scanIsTracking = !!(scanCands && scanCands.length);
+  }
+  if(!scanIsTracking){
+    bpErr(); flash('err');
+    setErr('That was a routing code — scan the barcode under the tracking number.');
+    setFb(ui('✗ ROUTING CODE','✗ 这是路由码，请扫追踪号下面的条码'),'var(--rd)');
+    dbg('═══ ROUTING CODE, not a tracking scan ═══ '+scanned.slice(0,80));
+    focusScan();
     return;
   }
 
