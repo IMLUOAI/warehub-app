@@ -2644,6 +2644,18 @@ function uspsPrintedTracking(words, rows, rowKeys){
   return null;
 }
 
+function findUps1Z(text){
+  var raw = String(text || '').toUpperCase();
+  var compact = raw.replace(/[^A-Z0-9]/g, '');
+  var m = compact.match(/1Z[A-Z0-9]{16}/);
+  if(m) return m[0];
+  var spaced = raw.match(/1Z(?:\s*[A-Z0-9]){16}/);
+  if(spaced) return spaced[0].replace(/[^A-Z0-9]/g, '');
+  var looks = compact.match(/(?:1|I|L)Z[A-Z0-9]{16}/);
+  if(looks) return '1Z' + looks[0].slice(2);
+  return null;
+}
+
 function matchTracking(words){
   function clean(s){ return s.replace(/[^A-Z0-9]/gi,''); }
 
@@ -2798,18 +2810,13 @@ function matchTracking(words){
     }
   }
 
-  var ups1Z = null;
-  if(hintUPS){
-    var upsCompact = words.map(function(w){ return clean(w.text); }).join('');
-    var upsM = upsCompact.match(/1Z[A-Z0-9]{16}/i);
-    if(upsM) ups1Z = upsM[0].toUpperCase();
-  }
+  var ups1Z = hintUPS ? findUps1Z(allText) : null;
   if(ups1Z){
     dbg('  UPS 1Z match: '+ups1Z);
     return ups1Z;
   }
 
-  if(hintUSPS && !hintFedEx){
+  if(hintUSPS && !hintFedEx && !hintUPS){
     var uspsPrinted = uspsPrintedTracking(words, rows, rowKeys);
     if(uspsPrinted){
       dbg('  USPS printed tracking: '+uspsPrinted);
@@ -3337,7 +3344,9 @@ async function parsePdf(file){
       // image). This never runs for pages that already parsed fine via
       // text, so overall batch speed for the vast majority of labels is
       // unaffected — it only adds time for this specific rare case.
-      if(!o && words.length > 0 && words.length <= 6){
+      var pageText = words.map(function(w){ return w.text; }).join(' ');
+      var looksUps = /\bUPS\b|United\s*Parcel|1Z/i.test(pageText);
+      if(!o && (words.length <= 6 || looksUps)){
         var ocrVp = page.getViewport({scale: IMG_SCALE});
         var ocrCanvas = document.createElement('canvas');
         ocrCanvas.width = ocrVp.width; ocrCanvas.height = ocrVp.height;
@@ -3353,7 +3362,8 @@ async function parsePdf(file){
           pm('⟳ OCR checking page '+p+' (image-based label, no extractable text)…');
           var ocrResult = await window.Tesseract.recognize(ocrImg, 'eng');
           var ocrText = (ocrResult && ocrResult.data && ocrResult.data.text) || '';
-          var ocrBest = whExtractBestTracking(ocrText);
+          var upsFromOcr = looksUps ? findUps1Z(ocrText) : null;
+          var ocrBest = upsFromOcr ? { tracking: upsFromOcr, carrier: 'UPS', source: 'ups-ocr', score: 1 } : whExtractBestTracking(ocrText);
           if(ocrBest){
             var ocrTracking = ocrBest.tracking;
             var ocrCarrier = ocrBest.carrier || dc(ocrTracking);
