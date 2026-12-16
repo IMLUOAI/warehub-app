@@ -2024,10 +2024,24 @@ function recentDayISOs(n){
   }
   return out;
 }
-function packedTodayKey(){
+function packedDayKey(day){
   var uid = 'local';
   try { uid = (window._clerkUser && window._clerkUser.id) || localStorage.getItem('warehub_active_user') || 'local'; } catch(e){}
-  return 'warehub_packed_today:'+uid+':'+todayISO();
+  return 'warehub_packed_today:'+uid+':'+day;
+}
+function packedTodayKey(){
+  return packedDayKey(todayISO());
+}
+function packedLocalMap(){
+  // YESTERDAY_PACKED_FLUSH
+  var map = {};
+  recentDayISOs(2).forEach(function(day){
+    try {
+      var saved = JSON.parse(localStorage.getItem(packedDayKey(day)) || '{}');
+      Object.keys(saved).forEach(function(t){ if(saved[t] && !map[t]) map[t] = saved[t]; });
+    } catch(e){}
+  });
+  return map;
 }
 function rememberPackedToday(tracking, status){
   if(!tracking) return;
@@ -2037,8 +2051,7 @@ function rememberPackedToday(tracking, status){
   try { localStorage.setItem(packedTodayKey(), JSON.stringify(map)); } catch(e){}
 }
 function applyPackedToday(list){
-  var map = {};
-  try { map = JSON.parse(localStorage.getItem(packedTodayKey()) || '{}'); } catch(e){}
+  var map = packedLocalMap();
   (list||[]).forEach(function(o){
     if(!o || !map[o.tracking]) return;
     if(map[o.tracking]==='oos'){ o.status='oos'; o.outOfStock=true; }
@@ -15216,7 +15229,7 @@ function aiDoActions(actions){
     var manualPacked = window._manualPacked || {};
     Object.keys(manualPacked).forEach(function(t){ if(!doneLocal[t]) doneLocal[t] = manualPacked[t]; });
     try {
-      var savedPacked = JSON.parse(localStorage.getItem(packedTodayKey()) || '{}');
+      var savedPacked = packedLocalMap();
       Object.keys(savedPacked).forEach(function(t){ if(savedPacked[t]==='done' && !doneLocal[t]) doneLocal[t] = 'saved'; });
     } catch(e){}
     var byTrack = {};
