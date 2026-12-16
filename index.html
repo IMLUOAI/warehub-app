@@ -2000,11 +2000,16 @@ async function saveExternalTracking(id){
   if(typeof renderQueue==='function') renderQueue();
 }
 async function deleteExternalOrder(id){
+  // DELETE_TEST_ORDER
   if(!confirm('Delete this test order?')) return;
-  if(!window.warehubApi) return;
-  await window.warehubApi('DELETE', '/api/orders/'+encodeURIComponent(id)).catch(function(){});
-  if(window.apiLoadOrders) await window.apiLoadOrders(true);
+  if(!id || !window.warehubApi){ alert('This test order has no id yet. Refresh and try again.'); return; }
+  var result = await window.warehubApi('DELETE', '/api/orders/'+encodeURIComponent(id)).catch(function(e){ return { error: e.message }; });
+  if(!result || result.error){ alert((result && result.error) || 'The test order was not deleted.'); return; }
+  function drop(list){ return (list||[]).filter(function(o){ return o && o.apiId !== id; }); }
+  orders = drop(orders);
+  window._accountTodayOrders = drop(window._accountTodayOrders);
   renderExternalOrders();
+  if(typeof renderQueue==='function') renderQueue();
 }
 function printExternalSlip(id){
   var o = (window._accountTodayOrders||[]).concat(orders||[]).find(function(x){ return x.apiId===id; });
