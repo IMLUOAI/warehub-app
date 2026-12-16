@@ -2694,6 +2694,12 @@ function matchTracking(words){
   });
   var rowKeys=Object.keys(rows).map(Number).sort(function(a,b){return a-b;});
 
+  var ups1Z = findUps1Z(allText); // UPS_IMAGE_READ
+  if(ups1Z){
+    dbg('  UPS 1Z match: '+ups1Z);
+    return ups1Z;
+  }
+
   // ── FedEx barcode-row extraction — runs BEFORE single-word scan ───────────────
   // FedEx SmartPost labels contain BOTH a FedEx tracking (9631-prefix) and a USPS
   // delivery tracking (9261-prefix) on the same page.  The generic row-concat loop
@@ -2810,12 +2816,6 @@ function matchTracking(words){
     }
   }
 
-  var ups1Z = hintUPS ? findUps1Z(allText) : null;
-  if(ups1Z){
-    dbg('  UPS 1Z match: '+ups1Z);
-    return ups1Z;
-  }
-
   if(hintUSPS && !hintFedEx && !hintUPS){
     var uspsPrinted = uspsPrintedTracking(words, rows, rowKeys);
     if(uspsPrinted){
@@ -2850,7 +2850,6 @@ function matchTracking(words){
     if(!s||s.length<8) continue;
     for(var j=0;j<TPATS.length;j++){
       if(hintFedEx && TPATS[j].noFedEx) continue;
-      if(hintUSPS && TPATS[j].noFedEx) continue;
       var m=s.match(TPATS[j].r);
       if(m) return m[1];
     }
@@ -2863,7 +2862,6 @@ function matchTracking(words){
     if(concat.length<8) continue;
     for(var j=0;j<TPATS.length;j++){
       if(hintFedEx && TPATS[j].noFedEx) continue;
-      if(hintUSPS && TPATS[j].noFedEx) continue;
       var m=concat.match(TPATS[j].r);
       if(m) return m[1];
     }
@@ -3345,8 +3343,8 @@ async function parsePdf(file){
       // text, so overall batch speed for the vast majority of labels is
       // unaffected — it only adds time for this specific rare case.
       var pageText = words.map(function(w){ return w.text; }).join(' ');
-      var looksUps = /\bUPS\b|United\s*Parcel|1Z/i.test(pageText);
-      if(!o && (words.length <= 6 || looksUps)){
+      var looksUps = /\bUPS\b|United\s*Parcel|1Z|TRACKING|GROUND/i.test(pageText);
+      if(!o && words.length > 0 && (words.length <= 40 || looksUps)){
         var ocrVp = page.getViewport({scale: IMG_SCALE});
         var ocrCanvas = document.createElement('canvas');
         ocrCanvas.width = ocrVp.width; ocrCanvas.height = ocrVp.height;
@@ -3362,7 +3360,7 @@ async function parsePdf(file){
           pm('⟳ OCR checking page '+p+' (image-based label, no extractable text)…');
           var ocrResult = await window.Tesseract.recognize(ocrImg, 'eng');
           var ocrText = (ocrResult && ocrResult.data && ocrResult.data.text) || '';
-          var upsFromOcr = looksUps ? findUps1Z(ocrText) : null;
+          var upsFromOcr = findUps1Z(ocrText);
           var ocrBest = upsFromOcr ? { tracking: upsFromOcr, carrier: 'UPS', source: 'ups-ocr', score: 1 } : whExtractBestTracking(ocrText);
           if(ocrBest){
             var ocrTracking = ocrBest.tracking;
