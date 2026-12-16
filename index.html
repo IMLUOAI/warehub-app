@@ -2694,15 +2694,9 @@ function matchTracking(words){
   });
   var rowKeys=Object.keys(rows).map(Number).sort(function(a,b){return a-b;});
 
-  var ups1Z = findUps1Z(allText); // UPS_MUST_BE_1Z
-  if(ups1Z){
-    dbg('  UPS 1Z match: '+ups1Z);
-    return ups1Z;
-  }
-  if(hintUPS){
-    dbg('  UPS page has no 1Z in the text. The image will be read.');
-    return null;
-  }
+  // UPS_READER_RESTORED — a 1Z is read by the original UPS block below.
+  // The USPS printed-number reader must not run before that, and a UPS page
+  // is never discarded here.
 
   // ── FedEx barcode-row extraction — runs BEFORE single-word scan ───────────────
   // FedEx SmartPost labels contain BOTH a FedEx tracking (9631-prefix) and a USPS
@@ -2817,14 +2811,6 @@ function matchTracking(words){
         dbg('  FedEx barcode-row match (last 12 digits): FEDEX-'+fLast12);
         return 'FEDEX-'+fLast12;
       }
-    }
-  }
-
-  if(hintUSPS && !hintFedEx && !hintUPS){
-    var uspsPrinted = uspsPrintedTracking(words, rows, rowKeys);
-    if(uspsPrinted){
-      dbg('  USPS printed tracking: '+uspsPrinted);
-      return uspsPrinted;
     }
   }
 
@@ -3062,7 +3048,7 @@ function matchTracking(words){
   // above cleaned each item individually but the single tokens are too
   // short to match.  Row-concat removes the spaces; full-page is a final
   // catch-all for any remaining split-row cases.
-  if(hintUSPS){
+  if(hintUSPS && !hintUPS && !/1Z/i.test(allText)){
     var printedLate = uspsPrintedTracking(words, rows, rowKeys);
     if(printedLate){ dbg('  USPS printed tracking: '+printedLate); return printedLate; }
   }
@@ -3346,12 +3332,8 @@ async function parsePdf(file){
       // image). This never runs for pages that already parsed fine via
       // text, so overall batch speed for the vast majority of labels is
       // unaffected — it only adds time for this specific rare case.
-      var pageText = words.map(function(w){ return w.text; }).join(' ');
-      var pageSaysUps = /\bUPS\b|United\s*Parcel/i.test(pageText);
-      var pageSaysUsps = /USPS|Postal\s*Service|PRIORITY\s*MAIL|FIRST[\s-]*CLASS/i.test(pageText);
-      var upsNeedsImage = (pageSaysUps || (!pageSaysUsps && /\bTRACKING\b/i.test(pageText))) && (!o || !/^1Z/i.test(String(o.tracking||'')));
-      if(upsNeedsImage || (!o && words.length > 0 && words.length <= 40)){
-        var ocrVp = page.getViewport({scale: 3});
+      if(!o && words.length > 0 && words.length <= 6){
+        var ocrVp = page.getViewport({scale: IMG_SCALE});
         var ocrCanvas = document.createElement('canvas');
         ocrCanvas.width = ocrVp.width; ocrCanvas.height = ocrVp.height;
         var ocrCtx = ocrCanvas.getContext('2d');
@@ -3366,18 +3348,11 @@ async function parsePdf(file){
           pm('⟳ OCR checking page '+p+' (image-based label, no extractable text)…');
           var ocrResult = await window.Tesseract.recognize(ocrImg, 'eng');
           var ocrText = (ocrResult && ocrResult.data && ocrResult.data.text) || '';
-          var upsFromOcr = findUps1Z(ocrText);
-          var ocrBest = upsFromOcr ? { tracking: upsFromOcr, carrier: 'UPS', source: 'ups-ocr', score: 1 } : whExtractBestTracking(ocrText);
-          if(ocrBest && (/^1Z/i.test(ocrBest.tracking||'') || !pageSaysUps)){
+          var ocrBest = whExtractBestTracking(ocrText);
+          if(ocrBest){
             var ocrTracking = ocrBest.tracking;
-            var ocrIsUps = /^1Z/i.test(ocrTracking);
-            dbg('  OCR rescued p'+p+' — '+(ocrIsUps?'UPS 1Z from the image: ':'tracking from the image: ')+ocrTracking);
-            if(o && ocrIsUps){
-              o.trackAliases = o.trackAliases || [];
-              if(o.tracking && o.trackAliases.indexOf(o.tracking)<0) o.trackAliases.push(o.tracking);
-              o.tracking = ocrTracking;
-              o.carrier = 'UPS';
-            } else if(!o) {
+            var ocrCarrier = ocrBest.carrier || dc(ocrTracking);
+            dbg('  OCR rescued p'+p+' — found '+ocrCarrier+' tracking via image: '+ocrTracking+' ('+ocrBest.source+', score '+ocrBest.score+')');
             var ocrSkuW = words.filter(function(w){ return /[A-Z0-9][A-Z0-9\-]{2,18}\*\d+/i.test(w.text); });
             var ocrShelfW = words.filter(function(w){ return /^[A-Z0-9]+-[A-Z0-9]+(-[A-Z0-9]+)?$/i.test(w.text) && w.text.indexOf('*')===-1; });
             var maxOcr = 0;
@@ -3395,16 +3370,15 @@ async function parsePdf(file){
             });
             if(!ocrSkus.length) ocrSkus = [{sku:'UNKNOWN', qty:1, scanned:0}];
             o = {
-              tracking: ocrTracking, carrier: ocrIsUps ? 'UPS' : (ocrBest.carrier || dc(ocrTracking)), hub: '',
+              tracking: ocrTracking, carrier: ocrCarrier, hub: '',
               dest: '', recipient: '', city: '', weight: '', ref: '',
               shelf: ocrShelfW.length ? ocrShelfW[0].text : '',
               skus: ocrSkus, status: 'pending', completedAt: null, labelDate: null,
               assignedTo: null, packedBy: null, orderStartTime: null, orderEndTime: null,
               _ocrRescued: true
             };
-            }
           } else {
-            dbg('  OCR ran for p'+p+' but found no 1Z in the image.');
+            dbg('  OCR ran for p'+p+' but found no supported tracking number in the image.');
           }
         }catch(e){
           console.error('[OCR] failed for page '+p+':', e);
