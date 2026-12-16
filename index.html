@@ -2703,13 +2703,13 @@ function matchTracking(words){
   var saverPage = /GROUND\s*SAVER/i.test(allText) || (/\bUPS\b/i.test(allText) && /USPS/i.test(allText) && /1Z/i.test(allText));
   if(saverPage){
     var saver = groundSaverCodes(words, rows, rowKeys);
-    if(saver.usps){
-      dbg('  UPS Ground Saver barcode: '+saver.usps+' 1Z '+(saver.ups||''));
-      return saver.usps;
-    }
     if(saver.ups){
-      dbg('  UPS Ground Saver 1Z: '+saver.ups);
+      dbg('  UPS Ground Saver 1Z: '+saver.ups); // GROUND_SAVER_1Z
       return saver.ups;
+    }
+    if(saver.usps){
+      dbg('  UPS Ground Saver barcode: '+saver.usps);
+      return saver.usps;
     }
   }
 
@@ -3572,8 +3572,6 @@ function lockCarrierStack(tracking, carrier, words){
   var blob = words.map(function(w){ return w.text; }).join(' ');
   var compact = words.map(function(w){ return String(w.text||'').replace(/[^A-Z0-9]/gi,''); }).join('');
   if(/\bUPS\b/i.test(blob) && /GROUND\s*SAVER|USPS\s*TRACKING|PARCEL\s*SELECT/i.test(blob)){
-    var digits = String(tracking||'').replace(/\D/g,'');
-    if(/^92\d{20,28}$/.test(digits)) return { tracking: digits, carrier: 'UPS' };
     var zOnly = compact.match(/1Z[A-Z0-9]{16}/i);
     if(zOnly) return { tracking: zOnly[0].toUpperCase(), carrier: 'UPS' };
   }
@@ -3822,8 +3820,8 @@ function extractOrder(words, pageH, pageW){
   var gs = groundSaverCodes(words, gsRows, Object.keys(gsRows).map(Number));
   if(gs.ups) addAlias(gs.ups);
   if(gs.usps) addAlias(gs.usps);
-  if(gs.usps && (gs.ups || /GROUNDSAVER|PARCELSELECT|USPSTRACKING/i.test(pageCompact))){
-    tracking = gs.usps;
+  if(gs.ups && (gs.usps || /GROUNDSAVER|PARCELSELECT|USPSTRACKING/i.test(pageCompact))){
+    tracking = gs.ups;
     carrier = 'UPS';
   }
   var uspsNums = pageCompact.match(/9\d{19,25}/g) || [];
