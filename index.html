@@ -2644,16 +2644,22 @@ function uspsPrintedTracking(words, rows, rowKeys){
   return null;
 }
 
-function findUps1Z(text){
-  var raw = String(text || '').toUpperCase();
-  var compact = raw.replace(/[^A-Z0-9]/g, '');
-  var m = compact.match(/1Z[A-Z0-9]{16}/);
-  if(m) return m[0];
-  var spaced = raw.match(/1Z(?:\s*[A-Z0-9]){16}/);
-  if(spaced) return spaced[0].replace(/[^A-Z0-9]/g, '');
-  var looks = compact.match(/(?:1|I|L)Z[A-Z0-9]{16}/);
-  if(looks) return '1Z' + looks[0].slice(2);
-  return null;
+function groundSaverCodes(words, rows, rowKeys){
+  // GROUND_SAVER_BOTH — UPS Ground Saver prints a 1Z and the USPS barcode the gun reads.
+  var compact = words.map(function(w){ return String(w.text||'').replace(/[^A-Z0-9]/gi,''); }).join('');
+  var z = compact.match(/1Z[A-Z0-9]{16}/i);
+  var ups = z ? z[0].toUpperCase() : null;
+  function rowDigits(list){
+    return (list||[]).slice().sort(function(a,b){ return a.x-b.x; }).map(function(w){ return String(w.text||'').replace(/\D/g,''); }).join('');
+  }
+  var usps = null;
+  var best = '';
+  for(var ri=0; ri<rowKeys.length; ri++){
+    var d = rowDigits(rows[rowKeys[ri]]);
+    if(/^92\d{20,28}$/.test(d) && d.length > best.length) best = d;
+  }
+  if(best) usps = best;
+  return { ups: ups, usps: usps };
 }
 
 function matchTracking(words){
@@ -2693,6 +2699,19 @@ function matchTracking(words){
     rows[row].push(w);
   });
   var rowKeys=Object.keys(rows).map(Number).sort(function(a,b){return a-b;});
+
+  var saverPage = /GROUND\s*SAVER/i.test(allText) || (/\bUPS\b/i.test(allText) && /USPS/i.test(allText) && /1Z/i.test(allText));
+  if(saverPage){
+    var saver = groundSaverCodes(words, rows, rowKeys);
+    if(saver.usps){
+      dbg('  UPS Ground Saver barcode: '+saver.usps+' 1Z '+(saver.ups||''));
+      return saver.usps;
+    }
+    if(saver.ups){
+      dbg('  UPS Ground Saver 1Z: '+saver.ups);
+      return saver.ups;
+    }
+  }
 
   // UPS_READER_RESTORED — a 1Z is read by the original UPS block below.
   // The USPS printed-number reader must not run before that, and a UPS page
@@ -3552,6 +3571,12 @@ function matchLabelDate(words){
 function lockCarrierStack(tracking, carrier, words){
   var blob = words.map(function(w){ return w.text; }).join(' ');
   var compact = words.map(function(w){ return String(w.text||'').replace(/[^A-Z0-9]/gi,''); }).join('');
+  if(/\bUPS\b/i.test(blob) && /GROUND\s*SAVER|USPS\s*TRACKING|PARCEL\s*SELECT/i.test(blob)){
+    var digits = String(tracking||'').replace(/\D/g,'');
+    if(/^92\d{20,28}$/.test(digits)) return { tracking: digits, carrier: 'UPS' };
+    var zOnly = compact.match(/1Z[A-Z0-9]{16}/i);
+    if(zOnly) return { tracking: zOnly[0].toUpperCase(), carrier: 'UPS' };
+  }
   var own = dc(tracking);
   var branded = null;
   if(/FedEx|Federal\s*Express|\bTRK#/i.test(blob)) branded = 'FedEx';
@@ -5979,7 +6004,9 @@ function doScan(raw){
       addStored(orders[i].tracking);
       (orders[i].trackAliases||[]).forEach(addStored);
       aliasesFor(orders[i].tracking).forEach(addStored);
-      if(storedNorms.indexOf(cand)<0) continue;
+      if(storedNorms.indexOf(cand)<0 && !storedNorms.some(function(s){
+        return /^\d{22,34}$/.test(s) && /^\d{22,34}$/.test(cand) && (s.indexOf(cand)>=0 || cand.indexOf(s)>=0);
+      })) continue;
       if(!hit) hit = orders[i];
       else if(hit !== orders[i]){ hit = 'AMBIGUOUS'; break; }
     }
