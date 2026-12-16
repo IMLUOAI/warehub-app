@@ -2033,14 +2033,20 @@ function packedTodayKey(){
   return packedDayKey(todayISO());
 }
 function packedLocalMap(){
-  // YESTERDAY_PACKED_FLUSH
+  // YESTERDAY_PACKED_ANY_KEY
   var map = {};
-  recentDayISOs(2).forEach(function(day){
-    try {
-      var saved = JSON.parse(localStorage.getItem(packedDayKey(day)) || '{}');
+  var days = {};
+  recentDayISOs(2).forEach(function(day){ days[day] = 1; });
+  try {
+    for(var i=0; i<localStorage.length; i++){
+      var key = localStorage.key(i) || '';
+      if(key.indexOf('warehub_packed_today:')!==0) continue;
+      var day = key.slice(key.lastIndexOf(':')+1);
+      if(!days[day]) continue;
+      var saved = JSON.parse(localStorage.getItem(key) || '{}');
       Object.keys(saved).forEach(function(t){ if(saved[t] && !map[t]) map[t] = saved[t]; });
-    } catch(e){}
-  });
+    }
+  } catch(e){}
   return map;
 }
 function rememberPackedToday(tracking, status){
