@@ -2798,6 +2798,17 @@ function matchTracking(words){
     }
   }
 
+  var ups1Z = null;
+  if(hintUPS){
+    var upsCompact = words.map(function(w){ return clean(w.text); }).join('');
+    var upsM = upsCompact.match(/1Z[A-Z0-9]{16}/i);
+    if(upsM) ups1Z = upsM[0].toUpperCase();
+  }
+  if(ups1Z){
+    dbg('  UPS 1Z match: '+ups1Z);
+    return ups1Z;
+  }
+
   if(hintUSPS && !hintFedEx){
     var uspsPrinted = uspsPrintedTracking(words, rows, rowKeys);
     if(uspsPrinted){
