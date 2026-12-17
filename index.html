@@ -2645,17 +2645,36 @@ function uspsPrintedTracking(words, rows, rowKeys){
 }
 
 function groundSaverCodes(words, rows, rowKeys){
-  // GROUND_SAVER_BOTH — UPS Ground Saver prints a 1Z and the USPS barcode the gun reads.
-  var compact = words.map(function(w){ return String(w.text||'').replace(/[^A-Z0-9]/gi,''); }).join('');
-  var z = compact.match(/1Z[A-Z0-9]{16}/i);
-  var ups = z ? z[0].toUpperCase() : null;
+  // GROUND_SAVER_ROW — the 1Z is the tracking line, left to right, not the first 1Z on the page.
+  function rowCompact(list){
+    return (list||[]).slice().sort(function(a,b){ return a.x-b.x; }).map(function(w){ return String(w.text||'').replace(/[^A-Z0-9]/gi,''); }).join('');
+  }
+  var ups = null;
+  for(var ri=0; ri<rowKeys.length && !ups; ri++){
+    var list = rows[rowKeys[ri]] || [];
+    var raw = list.map(function(w){ return w.text; }).join(' ');
+    if(!/TRACK/i.test(raw)) continue;
+    var c = rowCompact(list);
+    var z = c.match(/1Z[A-Z0-9]{16}/i);
+    if(!z && rowKeys[ri+1] != null){
+      c = rowCompact(list.concat(rows[rowKeys[ri+1]] || []));
+      z = c.match(/1Z[A-Z0-9]{16}/i);
+    }
+    if(z) ups = z[0].toUpperCase();
+  }
+  if(!ups){
+    for(var rj=0; rj<rowKeys.length; rj++){
+      var one = rowCompact(rows[rowKeys[rj]]);
+      if(/^1Z[A-Z0-9]{16}$/i.test(one)){ ups = one.toUpperCase(); break; }
+    }
+  }
   function rowDigits(list){
     return (list||[]).slice().sort(function(a,b){ return a.x-b.x; }).map(function(w){ return String(w.text||'').replace(/\D/g,''); }).join('');
   }
   var usps = null;
   var best = '';
-  for(var ri=0; ri<rowKeys.length; ri++){
-    var d = rowDigits(rows[rowKeys[ri]]);
+  for(var rk=0; rk<rowKeys.length; rk++){
+    var d = rowDigits(rows[rowKeys[rk]]);
     if(/^92\d{20,28}$/.test(d) && d.length > best.length) best = d;
   }
   if(best) usps = best;
@@ -3572,8 +3591,8 @@ function lockCarrierStack(tracking, carrier, words){
   var blob = words.map(function(w){ return w.text; }).join(' ');
   var compact = words.map(function(w){ return String(w.text||'').replace(/[^A-Z0-9]/gi,''); }).join('');
   if(/\bUPS\b/i.test(blob) && /GROUND\s*SAVER|USPS\s*TRACKING|PARCEL\s*SELECT/i.test(blob)){
-    var zOnly = compact.match(/1Z[A-Z0-9]{16}/i);
-    if(zOnly) return { tracking: zOnly[0].toUpperCase(), carrier: 'UPS' };
+    var already = String(tracking||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+    if(/^1Z[A-Z0-9]{16}$/.test(already)) return { tracking: already, carrier: 'UPS' };
   }
   var own = dc(tracking);
   var branded = null;
