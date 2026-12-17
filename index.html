@@ -2644,28 +2644,50 @@ function uspsPrintedTracking(words, rows, rowKeys){
   return null;
 }
 
+function ups1ZOk(trk){
+  if(!/^1Z[A-Z0-9]{16}$/.test(trk)) return false;
+  var letters='ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  var values=[2,3,4,5,6,7,8,9,0,1,2,3,4,5,6,7,8,9,0,1,2,3,4,5,6,7];
+  var map={};
+  for(var i=0;i<10;i++) map[String(i)]=i;
+  for(var i=0;i<26;i++) map[letters.charAt(i)]=values[i];
+  var body=trk.slice(2,17);
+  var sum=0;
+  for(var i=0;i<body.length;i++){
+    var v=map[body.charAt(i)];
+    if(v==null) return false;
+    sum += (i%2===0) ? v : v*2;
+  }
+  return ((10-(sum%10))%10) === parseInt(trk.charAt(17),10);
+}
+
 function groundSaverCodes(words, rows, rowKeys){
-  // GROUND_SAVER_ROW — the 1Z is the tracking line, left to right, not the first 1Z on the page.
+  // GROUND_SAVER_CHECK — only a 1Z that passes the UPS check digit, taken from a text row.
   function rowCompact(list){
     return (list||[]).slice().sort(function(a,b){ return a.x-b.x; }).map(function(w){ return String(w.text||'').replace(/[^A-Z0-9]/gi,''); }).join('');
   }
+  function validOn(list){
+    var c = rowCompact(list);
+    var re = /1Z[A-Z0-9]{16}/g;
+    var m, found = null;
+    while((m = re.exec(c))){
+      var z = m[0].toUpperCase();
+      if(ups1ZOk(z)) found = z;
+    }
+    return found;
+  }
   var ups = null;
-  for(var ri=0; ri<rowKeys.length && !ups; ri++){
+  for(var ri=0; ri<rowKeys.length; ri++){
     var list = rows[rowKeys[ri]] || [];
     var raw = list.map(function(w){ return w.text; }).join(' ');
     if(!/TRACK/i.test(raw)) continue;
-    var c = rowCompact(list);
-    var z = c.match(/1Z[A-Z0-9]{16}/i);
-    if(!z && rowKeys[ri+1] != null){
-      c = rowCompact(list.concat(rows[rowKeys[ri+1]] || []));
-      z = c.match(/1Z[A-Z0-9]{16}/i);
-    }
-    if(z) ups = z[0].toUpperCase();
+    ups = validOn(list) || validOn(list.concat(rows[rowKeys[ri+1]] || []));
+    if(ups) break;
   }
   if(!ups){
     for(var rj=0; rj<rowKeys.length; rj++){
-      var one = rowCompact(rows[rowKeys[rj]]);
-      if(/^1Z[A-Z0-9]{16}$/i.test(one)){ ups = one.toUpperCase(); break; }
+      ups = validOn(rows[rowKeys[rj]]);
+      if(ups) break;
     }
   }
   function rowDigits(list){
@@ -2723,12 +2745,8 @@ function matchTracking(words){
   if(saverPage){
     var saver = groundSaverCodes(words, rows, rowKeys);
     if(saver.ups){
-      dbg('  UPS Ground Saver 1Z: '+saver.ups); // GROUND_SAVER_1Z
+      dbg('  UPS Ground Saver 1Z: '+saver.ups); // GROUND_SAVER_CHECK
       return saver.ups;
-    }
-    if(saver.usps){
-      dbg('  UPS Ground Saver barcode: '+saver.usps);
-      return saver.usps;
     }
   }
 
