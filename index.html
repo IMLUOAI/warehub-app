@@ -1507,6 +1507,16 @@ body.station-mode #pack-left{font-size:120px;}
         </div>
       </div>
       <div id="loc-sync-status" style="font-size:10px;color:var(--td);margin-bottom:10px;min-height:14px;"></div>
+      <div id="inv-map-panel" style="display:none;margin-bottom:14px;border:1px solid var(--cy);border-radius:10px;background:var(--sur);padding:12px;">
+        <div style="font-size:10px;letter-spacing:2px;color:var(--cy);font-weight:700;">STANDARDIZE THIS SHEET</div>
+        <div style="font-size:12px;color:var(--td);margin:6px 0 10px;line-height:1.45;">This file does not use the standard columns. Match them once. The same headers will import automatically next time on this browser.</div>
+        <div id="inv-map-fields" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;"></div>
+        <div id="inv-map-preview" style="font-size:11px;color:var(--td);margin-top:10px;line-height:1.5;"></div>
+        <div style="display:flex;gap:8px;margin-top:10px;">
+          <button class="btn btn-c" type="button" onclick="inventoryMapApply()">Use this layout</button>
+          <button class="btn" type="button" onclick="inventoryMapCancel()">Cancel</button>
+        </div>
+      </div>
       <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center;">
         <input id="loc-search" placeholder="Search SKU or location…" oninput="locationsSearch(this.value)" style="
           flex:1;min-width:200px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);
@@ -10642,6 +10652,182 @@ function inventoryHeaderIndex(headers, test){
   }
   return -1;
 }
+function inventoryMapKey(headers){
+  return (headers||[]).map(function(h){ return String(h||'').trim().toUpperCase(); }).join('|');
+}
+function inventoryReadMap(headers){
+  try{
+    var all = JSON.parse(localStorage.getItem('wh_inv_colmap')||'{}');
+    var saved = all[inventoryMapKey(headers)];
+    if(!saved || !(saved.sku>=0) || saved.sku>=headers.length) return null;
+    return saved;
+  }catch(e){ return null; }
+}
+function inventorySaveMap(headers, map){
+  try{
+    var all = JSON.parse(localStorage.getItem('wh_inv_colmap')||'{}');
+    all[inventoryMapKey(headers)] = map;
+    localStorage.setItem('wh_inv_colmap', JSON.stringify(all));
+  }catch(e){}
+}
+function inventoryGuessMap(headers){
+  // INV_SHEET_STANDARD — one layout: SKU, barcode, name, location, area, qty.
+  var H = (headers||[]).map(function(h){ return String(h||''); });
+  function pick(test){ return inventoryHeaderIndex(H, test); }
+  var skuStrong = pick(function(h){
+    if(/FNSKU|BARCODE|条码/.test(h)) return false;
+    return h==='SKU' || h.indexOf('SKU/')===0 || h.indexOf('SKU ')===0 || /SELLER SKU|MERCHANT SKU|商家SKU|MSKU|商品编码|产品编码|货号|ITEM CODE|ITEM NO|PART NUMBER|物料编码/.test(h) || (h.indexOf('SKU')>=0 && h.indexOf('FNSKU')<0 && h.indexOf('BARCODE')<0);
+  });
+  var sku = skuStrong;
+  if(sku<0) sku = pick(function(h){
+    if(/FNSKU|BARCODE|条码/.test(h)) return false;
+    return h==='ITEM' || h==='CODE' || /编码|货号|物料/.test(h);
+  });
+  return {
+    sku: sku,
+    skuStrong: skuStrong>=0,
+    barcode: pick(function(h){ return /BARCODE|FNSKU|条码|UPC|EAN|ASIN/.test(h); }),
+    name: pick(function(h){ return /PRODUCT.?NAME|品名|TITLE|商品名称|DESCRIPTION/.test(h) || h==='NAME'; }),
+    location: pick(function(h){ return /库位|仓位|货位|储位/.test(h) || h==='LOCATION' || h.indexOf('LOCATION/')===0 || h==='BIN' || h.indexOf('BIN ')===0 || h==='SHELF' || h==='SLOT'; }),
+    area: pick(function(h){ return /库区/.test(h) || h==='AREA' || h.indexOf('AREA/')===0 || h==='ZONE'; }),
+    qty: (function(){
+      var q = pick(function(h){ return /AVAILABLE|可用|总数量/.test(h); });
+      if(q<0) q = pick(function(h){ return /TOTAL STOCK|总库存|^QTY$|QUANTITY|ON HAND|库存|^数量$/.test(h); });
+      return q;
+    })()
+  };
+}
+function inventoryFindHeaderRow(matrix){
+  var best = 0, bestScore = -1;
+  for(var r=0; r<Math.min((matrix||[]).length, 25); r++){
+    var g = inventoryGuessMap(matrix[r]||[]);
+    var score = (g.skuStrong?3:0) + (g.sku>=0?2:0) + (g.location>=0?1:0) + (g.qty>=0?1:0) + (g.barcode>=0?1:0);
+    if(score>bestScore){ bestScore = score; best = r; }
+  }
+  return best;
+}
+function inventoryLoadMapped(headers, rows, map){
+  var records = (rows||[]).map(function(cols){
+    cols = cols || [];
+    function cell(i){ return i>=0 ? cols[i] : ''; }
+    return {
+      sku: cell(map.sku),
+      barcode: cell(map.barcode),
+      name: cell(map.name),
+      location: cell(map.location),
+      area: cell(map.area),
+      qty: map.qty>=0 ? cell(map.qty) : 0
+    };
+  });
+  if(!(map.location>=0)){
+    var pairs = 0, skipped = 0, bySku = {};
+    records.forEach(function(r){
+      var codes = inventoryCodesFromRow(r.sku, r.barcode);
+      if(!codes.length){ if(String(r.sku||'').trim()) skipped++; return; }
+      if(codes.length>1){ linkSkuCodes(codes); pairs++; }
+      var fn = codes.filter(function(c){ return /^(X00|B0)/.test(c); });
+      var seller = codes.filter(function(c){ return !/^(X00|B0)/.test(c); });
+      var sku = seller[0] || codes[0];
+      var barcode = (fn[0] && fn[0]!==sku) ? fn[0] : (codes.filter(function(c){ return c!==sku; })[0] || '');
+      var prev = bySku[sku];
+      if(!prev || (!prev.barcode && barcode)) bySku[sku] = { sku: sku, barcode: barcode, name: String(r.name||'').trim() };
+    });
+    window._skuCatalog = Object.keys(bySku).map(function(k){ return bySku[k]; });
+    skuAliasSync();
+    if(typeof renderLocations==='function') renderLocations();
+    locStatus('Imported '+window._skuCatalog.length+' SKUs. '+pairs+' of them also have an FNSKU and are linked for pack scan.'+(skipped?' '+skipped+' rows had no readable SKU.':''), window._skuCatalog.length>0);
+    return;
+  }
+  inventoryApplyRows(records);
+}
+function inventoryMapFields(){
+  return [
+    {key:'sku', label:'SKU', required:true},
+    {key:'barcode', label:'Barcode / FNSKU'},
+    {key:'name', label:'Product name'},
+    {key:'location', label:'Location'},
+    {key:'area', label:'Area'},
+    {key:'qty', label:'Qty'}
+  ];
+}
+function inventoryMapPreview(){
+  var box = document.getElementById('inv-map-preview');
+  var pending = window._invMapPending;
+  if(!box || !pending) return;
+  var map = {};
+  inventoryMapFields().forEach(function(f){
+    var sel = document.getElementById('inv-map-'+f.key);
+    map[f.key] = sel ? parseInt(sel.value,10) : -1;
+  });
+  var lines = (pending.rows||[]).slice(0,3).map(function(cols){
+    function cell(i){ return i>=0 && cols ? String(cols[i]||'').trim() : ''; }
+    var sku = cell(map.sku) || '—';
+    var qty = map.qty>=0 ? (cell(map.qty)||'0') : '';
+    var loc = cell(map.location);
+    return sku + (qty?(' × '+qty):'') + (loc?(' · '+loc):'');
+  });
+  box.textContent = lines.length ? ('Preview: '+lines.join('  |  ')) : 'No data rows under that header.';
+}
+function inventoryShowMapper(headers, rows, guess){
+  window._invMapPending = { headers: headers, rows: rows };
+  var host = document.getElementById('inv-map-fields');
+  var panel = document.getElementById('inv-map-panel');
+  if(!host || !panel){
+    locStatus('This sheet needs a SKU column. Use SKU, location, and qty headers, or open Locations to map the columns.', false);
+    return;
+  }
+  host.innerHTML = inventoryMapFields().map(function(f){
+    var opts = '<option value="-1">'+(f.required?'Choose a column':'Not in this sheet')+'</option>';
+    (headers||[]).forEach(function(h, i){
+      var label = String(h||'').trim() || ('Column '+(i+1));
+      var selected = guess && guess[f.key]===i ? ' selected' : '';
+      opts += '<option value="'+i+'"'+selected+'>'+label.replace(/</g,'')+'</option>';
+    });
+    return '<label style="font-size:10px;color:var(--td);">'+f.label+(f.required?' *':'')+'<select id="inv-map-'+f.key+'" onchange="inventoryMapPreview()" style="display:block;width:100%;margin-top:4px;padding:7px;background:var(--bg);color:var(--tx);border:1px solid var(--bdr);border-radius:6px;">'+opts+'</select></label>';
+  }).join('');
+  panel.style.display = 'block';
+  inventoryMapPreview();
+  locStatus('Match the columns, then use this layout.', false);
+  if(typeof gv==='function') gv('locations');
+}
+function inventoryMapApply(){
+  var pending = window._invMapPending;
+  if(!pending) return;
+  var map = {};
+  inventoryMapFields().forEach(function(f){
+    var sel = document.getElementById('inv-map-'+f.key);
+    map[f.key] = sel ? parseInt(sel.value,10) : -1;
+  });
+  if(!(map.sku>=0)){ locStatus('Choose the column that holds the SKU.', false); return; }
+  inventorySaveMap(pending.headers, map);
+  var panel = document.getElementById('inv-map-panel');
+  if(panel) panel.style.display = 'none';
+  inventoryLoadMapped(pending.headers, pending.rows, map);
+  window._invMapPending = null;
+}
+function inventoryMapCancel(){
+  window._invMapPending = null;
+  var panel = document.getElementById('inv-map-panel');
+  if(panel) panel.style.display = 'none';
+  locStatus('Import cancelled. The inventory was not changed.', false);
+}
+function inventoryLoadMatrix(headers, rows){
+  var saved = inventoryReadMap(headers);
+  var guess = inventoryGuessMap(headers);
+  if(saved && saved.sku>=0){
+    inventoryLoadMapped(headers, rows, saved);
+    return;
+  }
+  if(guess.sku>=0 && guess.skuStrong){
+    inventoryLoadMapped(headers, rows, guess);
+    return;
+  }
+  inventoryShowMapper(headers, rows, guess);
+}
+function inventoryImportMatrix(matrix){
+  var at = inventoryFindHeaderRow(matrix);
+  inventoryLoadMatrix(matrix[at] || [], matrix.slice(at+1));
+}
 function inventoryCodesFromRow(rawSku, rawBarcode){
   var codes = splitSkuCodes(rawSku);
   splitSkuCodes(rawBarcode).forEach(function(c){ if(codes.indexOf(c)<0) codes.push(c); });
@@ -10683,77 +10869,14 @@ function inventoryApplyRows(records){
   if(typeof rackHighlightInventory==='function') rackHighlightInventory();
   locStatus('Inventory saved to this account — '+skuCount+' SKUs in '+Object.keys(bins).length+' bins.'+(pairCount?' '+pairCount+' SKU / FNSKU pairs linked for pack scan.':''), true);
 }
-function inventoryLoadMatrix(headers, rows){
-  var H = (headers||[]).map(function(h){ return String(h||''); });
-  var iSku = inventoryHeaderIndex(H, function(h){
-    if(/FNSKU|BARCODE|条码/.test(h)) return false;
-    return h==='SKU' || h.indexOf('SKU/')===0 || h.indexOf('SKU ' )===0 || /SELLER SKU|MERCHANT SKU|商家SKU|MSKU/.test(h);
-  });
-  if(iSku<0) iSku = inventoryHeaderIndex(H, function(h){ return h==='SKU' || (h.indexOf('SKU')>=0 && h.indexOf('FNSKU')<0 && h.indexOf('BARCODE')<0); });
-  var iBar = inventoryHeaderIndex(H, function(h){ return /BARCODE|FNSKU|条码|UPC|EAN/.test(h); });
-  var iName = inventoryHeaderIndex(H, function(h){ return /PRODUCT.?NAME|品名|TITLE/.test(h) || h==='NAME'; });
-  var iLoc = inventoryHeaderIndex(H, function(h){ return /库位/.test(h) || h==='LOCATION' || h.indexOf('LOCATION/')===0 || h==='BIN' || h.indexOf('BIN ')===0; });
-  var iArea = inventoryHeaderIndex(H, function(h){ return /库区/.test(h) || h==='AREA' || h.indexOf('AREA/')===0; });
-  var iQty = inventoryHeaderIndex(H, function(h){ return /AVAILABLE|可用|总数量/.test(h); });
-  if(iQty<0) iQty = inventoryHeaderIndex(H, function(h){ return /TOTAL STOCK|总库存|^QTY$|ON HAND/.test(h); });
-  if(iSku<0){ locStatus('This sheet needs a SKU column.', false); return; }
-  var records = (rows||[]).map(function(cols){
-    cols = cols || [];
-    return {
-      sku: cols[iSku],
-      barcode: iBar>=0 ? cols[iBar] : '',
-      name: iName>=0 ? cols[iName] : '',
-      location: iLoc>=0 ? cols[iLoc] : '',
-      area: iArea>=0 ? cols[iArea] : '',
-      qty: iQty>=0 ? cols[iQty] : 0
-    };
-  });
-  if(iLoc<0){
-    var pairs = 0;
-    var skipped = 0;
-    var bySku = {};
-    records.forEach(function(r){
-      var codes = inventoryCodesFromRow(r.sku, r.barcode);
-      if(!codes.length){ if(String(r.sku||'').trim()) skipped++; return; }
-      if(codes.length>1){ linkSkuCodes(codes); pairs++; }
-      var fn = codes.filter(function(c){ return /^(X00|B0)/.test(c); });
-      var seller = codes.filter(function(c){ return !/^(X00|B0)/.test(c); });
-      var sku = seller[0] || codes[0];
-      var barcode = (fn[0] && fn[0]!==sku) ? fn[0] : (codes.filter(function(c){ return c!==sku; })[0] || '');
-      var prev = bySku[sku];
-      if(!prev || (!prev.barcode && barcode)){
-        bySku[sku] = { sku: sku, barcode: barcode, name: String(r.name||'').trim() };
-      }
-    });
-    window._skuCatalog = Object.keys(bySku).map(function(k){ return bySku[k]; });
-    skuAliasSync();
-    if(typeof renderLocations==='function') renderLocations();
-    locStatus('Imported '+window._skuCatalog.length+' SKUs. '+pairs+' of them also have an FNSKU and are linked for pack scan.'+(skipped?' '+skipped+' rows had no readable SKU.':''), window._skuCatalog.length>0);
-    return;
-  }
-  inventoryApplyRows(records);
-}
-function inventoryImportMatrix(matrix){
-  var at = 0;
-  for(var r=0;r<Math.min((matrix||[]).length, 20); r++){
-    var H = matrix[r] || [];
-    var hit = inventoryHeaderIndex(H, function(h){
-      return h==='SKU' || (h.indexOf('SKU')>=0 && h.indexOf('FNSKU')<0 && h.indexOf('BARCODE')<0);
-    });
-    if(hit>=0){ at = r; break; }
-  }
-  inventoryLoadMatrix(matrix[at] || [], matrix.slice(at+1));
-}
 
 function inventoryLoadCSV(text){
-  var lines = text.trim().split(/\r?\n/);
+  var lines = text.trim().split(/\r?\n/).filter(function(l){ return String(l||'').trim(); });
   if(!lines.length) return;
   var headers = lines[0].split(',').map(function(h){ return h.trim(); });
   var upper = headers.map(function(h){ return h.toUpperCase(); });
-  var looksLikeInventory = inventoryHeaderIndex(upper, function(h){ return h==='SKU' || (h.indexOf('SKU')>=0 && h.indexOf('FNSKU')<0); })>=0
-    && inventoryHeaderIndex(upper, function(h){ return h==='LOCATION' || h.indexOf('LOCATION/')===0 || h.indexOf('库位')>=0; })>=0;
-  if(looksLikeInventory){
-    inventoryLoadMatrix(headers, lines.slice(1).map(function(line){ return line.split(','); }));
+  if(upper.indexOf('SKU_1')<0){
+    inventoryImportMatrix(lines.map(function(line){ return line.split(','); }));
     return;
   }
   var locIdx  = upper.indexOf('LOCATION');
