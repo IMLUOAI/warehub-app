@@ -1106,12 +1106,21 @@ body.station-mode #pack-left{font-size:120px;}
         margin-bottom:10px;user-select:none;
       "></div>
       <div style="font-size:28px;margin-bottom:8px;">📦</div>
-      <div style="color:var(--cy);font-size:13px;margin-bottom:4px;">Drop PDF here or click to browse</div>
-      <div style="color:var(--td);font-size:10px;">GOFO · FedEx · UPS · USPS · SWIFT · SpeedX · YANWEN</div>
+      <div style="color:var(--cy);font-size:13px;margin-bottom:4px;">Drop the label PDF and the pack list together</div>
+      <div style="color:var(--td);font-size:10px;">PDF for the labels. Excel or CSV for SKU and qty. Or click to choose both files.</div>
       <div id="pmsg"></div>
       <div id="sync-status" style="font-size:10px;color:var(--td);margin-top:4px;"></div>
     </div>
-    <input id="fi" type="file" accept="application/pdf" style="display:none" onchange="if(this.files[0]) parsePdf(this.files[0]);this.value='';">
+    <input id="fi" type="file" accept="application/pdf,.xlsx,.xls,.csv,text/csv" multiple style="display:none" onchange="importDroppedFiles(this.files);this.value='';">
+    <div id="pack-list-card" style="margin:-6px 0 14px;padding:10px 12px;border:1px solid var(--bdr);background:var(--sur);display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div style="flex:1;min-width:180px;">
+        <div style="font-size:9px;letter-spacing:1px;color:var(--cy);font-weight:700;">PACK LIST CHANNEL</div>
+        <div id="pack-list-status" style="font-size:11px;color:var(--td);margin-top:3px;">Labels with no SKU: load an Excel or CSV pack list first, then the label PDF. Match is by tracking number.</div>
+      </div>
+      <button class="btn" type="button" style="font-size:9px;white-space:nowrap;" onclick="document.getElementById('pack-list-file').click()">LOAD PACK LIST</button>
+      <button class="btn" type="button" id="pack-list-clear" style="font-size:9px;white-space:nowrap;display:none;" onclick="clearPackList()">CLEAR LIST</button>
+    </div>
+    <input id="pack-list-file" type="file" accept=".xlsx,.xls,.csv,text/csv" style="display:none" onchange="if(this.files[0]) loadPackListFile(this.files[0]);this.value='';">
 
     <!-- ── Missing Labels Panel — populated by renderSkippedPanel() after parse ── -->
     <div id="import-skipped-panel" style="display:none;background:var(--sur);border:1px solid var(--rd);margin-bottom:14px;">
@@ -3307,6 +3316,150 @@ async function renderPagesForPrint(pageIndices, progressCb){
   return result;
 }
 
+// PACK_LIST_CHANNEL — labels with no SKU take SKU and qty from a pack list, matched on tracking.
+function packListNorm(v){
+  return String(v||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+}
+function packListHeaderKind(cell){
+  var s = String(cell||'').trim().toLowerCase().replace(/\s+/g,'');
+  if(!s) return '';
+  if(/tracking|waybill|运单|物流单|跟踪号|快递单|barcode/.test(s)) return 'tracking';
+  if(/qty|quantity|数量|件数|^pcs$/.test(s)) return 'qty';
+  if(/fnsku|msku|sellersku|sku|商品编码|商家sku|卖家sku|sku编码/.test(s)) return 'sku';
+  return '';
+}
+function rememberPackList(map, name){
+  window._packListByTrack = map || {};
+  var tracks = Object.keys(window._packListByTrack).length;
+  var lines = 0;
+  Object.keys(window._packListByTrack).forEach(function(k){ lines += window._packListByTrack[k].length; });
+  var el = document.getElementById('pack-list-status');
+  var clr = document.getElementById('pack-list-clear');
+  if(el){
+    el.textContent = tracks
+      ? (name||'Pack list')+' loaded: '+tracks+' tracking numbers, '+lines+' SKU lines. Drop the label PDF next.'
+      : 'Labels with no SKU: load an Excel or CSV pack list first, then the label PDF. Match is by tracking number.';
+  }
+  if(clr) clr.style.display = tracks ? '' : 'none';
+  try{
+    if(tracks) sessionStorage.setItem('wh_packlist', JSON.stringify({name:name||'', map:window._packListByTrack}));
+    else sessionStorage.removeItem('wh_packlist');
+  }catch(e){}
+}
+function importDroppedFiles(fileList){
+  var files = Array.prototype.slice.call(fileList||[]);
+  var pdf = null, sheet = null;
+  files.forEach(function(f){
+    var name = (f.name||'').toLowerCase();
+    if(name.endsWith('.pdf') || f.type==='application/pdf') pdf = f;
+    else if(/\.(xlsx|xls|csv)$/.test(name)) sheet = f;
+  });
+  if(sheet){
+    loadPackListFile(sheet).then(function(ok){ if(ok && pdf) parsePdf(pdf); });
+    return;
+  }
+  if(pdf){ parsePdf(pdf); return; }
+  pm('⚠ Drop a label PDF, or an Excel/CSV pack list.');
+}
+
+function clearPackList(){
+  rememberPackList({}, '');
+  pm('Pack list cleared.');
+}
+function restorePackList(){
+  try{
+    var raw = sessionStorage.getItem('wh_packlist');
+    if(!raw) return;
+    var saved = JSON.parse(raw);
+    if(saved && saved.map) rememberPackList(saved.map, saved.name);
+  }catch(e){}
+}
+function rowsToPackList(matrix){
+  var header = -1, cols = {};
+  var scanTo = Math.min(matrix.length, 15);
+  for(var r=0; r<scanTo; r++){
+    var found = {};
+    (matrix[r]||[]).forEach(function(cell, i){
+      var kind = packListHeaderKind(cell);
+      if(!kind) return;
+      if(kind==='sku'){
+        var rank = /fnsku/i.test(String(cell)) ? 1 : 2;
+        if(found.sku==null || rank > (found.skuRank||0)){ found.sku=i; found.skuRank=rank; }
+      } else if(found[kind]==null) found[kind]=i;
+    });
+    if(found.tracking!=null && found.sku!=null){ header=r; cols=found; break; }
+  }
+  if(header<0) throw new Error('Pack list needs a tracking column and a SKU column.');
+  var map = {};
+  for(var i=header+1; i<matrix.length; i++){
+    var row = matrix[i]||[];
+    var tracking = packListNorm(row[cols.tracking]);
+    var sku = String(row[cols.sku]||'').trim().toUpperCase().replace(/\s+/g,'');
+    var qty = 1;
+    var qtyCell = cols.qty!=null ? String(row[cols.qty]||'') : '';
+    var inline = sku.match(/^([A-Z0-9][A-Z0-9\-]{1,40})\s*[*x×]\s*(\d+)$/i);
+    if(inline){ sku=inline[1].toUpperCase(); qty=parseInt(inline[2],10)||1; }
+    var qn = parseInt(String(qtyCell).replace(/[^\d]/g,''),10);
+    if(qn>0) qty=qn;
+    if(!tracking || tracking.length<8 || !sku || sku.length<3 || !/[A-Z]/.test(sku)) continue;
+    if(!map[tracking]) map[tracking]=[];
+    var prev = null;
+    for(var k=0;k<map[tracking].length;k++){ if(map[tracking][k].sku===sku){ prev=map[tracking][k]; break; } }
+    if(prev) prev.qty += qty;
+    else map[tracking].push({sku:sku, qty:qty});
+  }
+  if(!Object.keys(map).length) throw new Error('No tracking and SKU rows were found in that pack list.');
+  return map;
+}
+function loadPackListFile(file){
+  var name = file && file.name || 'pack list';
+  return ensureSheetJS().then(function(){
+    return file.arrayBuffer();
+  }).then(function(buf){
+    var wb = XLSX.read(buf, {type:'array'});
+    var sheet = wb.Sheets[wb.SheetNames[0]];
+    var matrix = XLSX.utils.sheet_to_json(sheet, {header:1, raw:false, defval:''});
+    var map = rowsToPackList(matrix);
+    rememberPackList(map, name);
+    var n = Object.keys(map).length;
+    pm('✓ Pack list loaded: '+n+' tracking numbers. Now import the label PDF.');
+    dbg('PACK LIST '+name+' trackings='+n);
+    return true;
+  }).catch(function(e){
+    pm('✗ Pack list: '+(e&&e.message||e));
+    return false;
+  });
+}
+function applyPackListSku(order){
+  var map = window._packListByTrack;
+  if(!map || !order) return false;
+  var keys = [];
+  function add(v){
+    var n = packListNorm(v);
+    if(n && n.length>=8 && keys.indexOf(n)<0) keys.push(n);
+  }
+  add(order.tracking);
+  add(String(order.tracking||'').replace(/_p\d+$/i,''));
+  (order.trackAliases||[]).forEach(add);
+  var hit = null;
+  for(var i=0;i<keys.length;i++){ if(map[keys[i]]){ hit=map[keys[i]]; break; } }
+  if(!hit){
+    var names = Object.keys(map);
+    for(var j=0;j<names.length && !hit;j++){
+      var k = names[j];
+      if(k.length<12) continue;
+      for(var a=0;a<keys.length;a++){
+        if((keys[a].length>=12) && (keys[a].indexOf(k)>=0 || k.indexOf(keys[a])>=0)){ hit=map[k]; break; }
+      }
+    }
+  }
+  if(!hit || !hit.length) return false;
+  order.skus = hit.map(function(s){ return {sku:s.sku, qty:s.qty||1, scanned:0}; });
+  order.skuSource = 'packlist';
+  dbg('  pack list SKU '+order.tracking+' → '+order.skus.map(function(s){return s.sku+'×'+s.qty;}).join(', '));
+  return true;
+}
+
 async function parsePdf(file){
   if(typeof pdfjsLib==='undefined'){
     await new Promise(function(res,rej){
@@ -3345,6 +3498,7 @@ async function parsePdf(file){
     // heap size by ~44% vs 2×. Print path uses its own 4× render separately.
     var IMG_SCALE = Math.min(1.5, window.devicePixelRatio || 1);
     var out = [];
+    var packListHits = 0;
 
     for(var p=1; p<=n; p++){
       // Yield to browser every 10 pages so UI stays responsive on iPad
@@ -3508,6 +3662,7 @@ async function parsePdf(file){
         o.pageH   = vp2.height;
         // Release canvas memory immediately
         canvas.width = 0; canvas.height = 0;
+        if(applyPackListSku(o)) packListHits++;
         out.push(o);
         dbg('✓ p'+p+': '+o.tracking+' ('+o.carrier+') shelf='+o.shelf);
       } else {
@@ -3559,6 +3714,7 @@ async function parsePdf(file){
     dzSetParsingGlow(false);
     var skipped = n - out.length;
     var msg = '✓ '+out.length+'/'+n+' label(s) parsed.';
+    if(packListHits) msg += '  '+packListHits+' filled from the pack list.';
     if(skipped > 0){
       msg += '  ⚠ '+skipped+' page(s) skipped — see Missing Labels panel below.';
     }
@@ -4797,7 +4953,7 @@ async function printSkuSort(){
     } else {
       var src=(hiRes && s.order.pageIndex!=null && hiRes[s.order.pageIndex])
               ? hiRes[s.order.pageIndex] : s.order.pageImg;
-      bodyHtml+='<div class="label-page"><img class="label-img" src="'+src+'"/>'+(s.order._ocrRescued?labelSkuOverlay(s.order.skus, s.order.shelf):'')+'</div>';
+      bodyHtml+='<div class="label-page"><img class="label-img" src="'+src+'"/>'+labelSkuBanner(s.order)+'</div>';
     }
   });
 
@@ -4934,7 +5090,7 @@ async function printByPacker(){
     bodyHtml+=dividerPage(grp.name, grp.color, grp.orders.length, grp.orders);
     grp.orders.forEach(function(o){
       var src=(hiRes && o.pageIndex!=null && hiRes[o.pageIndex]) ? hiRes[o.pageIndex] : o.pageImg;
-      bodyHtml+='<div class="label-page"><img class="label-img" src="'+src+'"/>'+(o._ocrRescued?labelSkuOverlay(o.skus, o.shelf):'')+'</div>';
+      bodyHtml+='<div class="label-page"><img class="label-img" src="'+src+'"/>'+labelSkuBanner(o)+'</div>';
     });
   });
 
@@ -4942,7 +5098,7 @@ async function printByPacker(){
     bodyHtml+=dividerPage('UNASSIGNED','#888',unassigned.length);
     unassigned.forEach(function(o){
       var src=(hiRes && o.pageIndex!=null && hiRes[o.pageIndex]) ? hiRes[o.pageIndex] : o.pageImg;
-      bodyHtml+='<div class="label-page"><img class="label-img" src="'+src+'"/>'+(o._ocrRescued?labelSkuOverlay(o.skus, o.shelf):'')+'</div>';
+      bodyHtml+='<div class="label-page"><img class="label-img" src="'+src+'"/>'+labelSkuBanner(o)+'</div>';
     });
   }
   pm('✓ '+(allPrintOrders.length)+' label(s) ready — opening print dialog…');
@@ -8155,6 +8311,11 @@ function printLabelsViaHiddenIframe(css, bodyHtml){
 // on some carriers' original label templates, BOTH the SKU and shelf
 // location text are genuinely tiny and hard to read on the warehouse
 // floor, even though we already have this data structured and ready to use.
+function labelSkuBanner(order){
+  if(!order) return '';
+  if(!(order._ocrRescued || order.skuSource==='packlist')) return '';
+  return labelSkuOverlay(order.skus, order.shelf);
+}
 function labelSkuOverlay(skus, shelf){
   var skuText = (skus && skus.length)
     ? skus.map(function(s){ return s.sku + (s.qty>1?' ×'+s.qty:''); }).join('  ·  ')
@@ -14268,6 +14429,7 @@ window._appInitFn = async function(){try{
   devLoad();
   // 3. Restore last PDF batch from IndexedDB (renders thumbnails in background)
   await idbRestoreBatch();
+  restorePackList();
 
 
   document.querySelectorAll('.tab').forEach(function(tab){
@@ -14281,9 +14443,7 @@ window._appInitFn = async function(){try{
     dz.addEventListener('dragleave',function(){this.classList.remove('drag-over');});
     dz.addEventListener('drop',function(e){
       e.preventDefault(); e.stopPropagation(); this.classList.remove('drag-over');
-      var file=e.dataTransfer.files[0];
-      if(file&&file.type==='application/pdf') parsePdf(file);
-      else pm('⚠ Please drop a PDF file.');
+      importDroppedFiles(e.dataTransfer.files);
     });
     // Allow drop anywhere on the import view
     var importView=document.getElementById('view-import');
@@ -14303,9 +14463,7 @@ window._appInitFn = async function(){try{
         e.stopPropagation();
         dz.classList.remove('drag-over');
         importView.classList.remove('view-import-drag');
-        var file=e.dataTransfer.files[0];
-        if(file&&file.type==='application/pdf') parsePdf(file);
-        else pm('⚠ Please drop a PDF file.');
+        importDroppedFiles(e.dataTransfer.files);
       });
     }
     dz.addEventListener('click',function(){
