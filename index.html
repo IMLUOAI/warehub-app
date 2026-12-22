@@ -2186,9 +2186,9 @@ async function printExternalLabels(ids){
     +'.label-page{width:4in;height:6in;position:relative;page-break-after:always;overflow:hidden;background:#fff;}'
     +'.label-page:last-child{page-break-after:auto;}'
     +'.label-img{position:absolute;top:0;left:0;width:4in;height:6in;object-fit:contain;object-position:top center;}'
-    +'.label-page.stamped .label-img{height:5.1in;}'
-    +'.sku-band{position:absolute;left:0;right:0;bottom:0;height:0.9in;background:#fff;color:#000;border-top:3px solid #000;display:flex;flex-direction:column;justify-content:center;padding:4px 10px;}'
-    +'.sku-band div{font-family:Arial,sans-serif;font-weight:900;font-size:16px;line-height:1.15;letter-spacing:0;}';
+    +'.label-page.stamped .label-img{height:5.68in;}'
+    +'.sku-band{position:absolute;left:0;right:0;bottom:0;height:0.32in;background:#fff;color:#000;border-top:1px solid #000;display:flex;flex-direction:column;justify-content:center;padding:0 8px;overflow:hidden;}'
+    +'.sku-band div{font-family:Arial,sans-serif;font-weight:700;font-size:12px;line-height:1.1;letter-spacing:0;white-space:nowrap;overflow:hidden;}';
   printLabelChunk(css, pages.join(''));
 }
 function printSelectedExternalLabels(){
@@ -3668,7 +3668,7 @@ function stampSkuOnLabel(canvas, lines){
   var cropW = Math.max(80, right - left);
   var cropH = Math.max(80, bottom - top);
   var frameH = Math.round(cropW * 1.5);
-  var band = Math.max(64, Math.round(cropW * 0.18));
+  var band = Math.round(Math.max(28, Math.min(cropW * 0.07, 72)));
   var out = document.createElement('canvas');
   out.width = cropW;
   out.height = frameH;
@@ -3676,19 +3676,28 @@ function stampSkuOnLabel(canvas, lines){
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, cropW, frameH);
   var drawH = frameH - band;
-  ctx.drawImage(canvas, left, top, cropW, Math.min(cropH, drawH), 0, 0, cropW, drawH);
+  var scale = Math.min(1, drawH / cropH);
+  var dw = Math.round(cropW * scale);
+  var dh = Math.round(cropH * scale);
+  var dx = Math.round((cropW - dw) / 2);
+  ctx.drawImage(canvas, left, top, cropW, cropH, dx, 0, dw, dh);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, frameH - band, cropW, band);
+  ctx.clip();
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, frameH - band, cropW, band);
   ctx.fillStyle = '#000';
-  ctx.fillRect(0, frameH - band, cropW, 4);
-  var rows = lines && lines.length ? lines : ['SKU: —'];
-  var fontPx = Math.max(22, Math.floor((band - 16) / rows.length));
+  ctx.fillRect(0, frameH - band, cropW, 2);
+  var rows = lines && lines.length ? lines.slice(0, 3) : ['SKU: —'];
+  var fontPx = Math.max(12, Math.min(22, Math.floor((band - 8) / rows.length)));
   ctx.fillStyle = '#000';
-  ctx.font = '900 '+fontPx+'px Arial, sans-serif';
+  ctx.font = '700 '+fontPx+'px Arial, sans-serif';
   ctx.textBaseline = 'middle';
   rows.forEach(function(line, i){
-    ctx.fillText(line, 16, frameH - band + band * (i + 0.5) / rows.length, cropW - 32);
+    ctx.fillText(line, 10, frameH - band + band * (i + 0.5) / rows.length, cropW - 20);
   });
+  ctx.restore();
   var url = out.toDataURL('image/jpeg', 0.92);
   out.width = 0;
   out.height = 0;
@@ -3865,6 +3874,19 @@ function applyTikTokSlip(order, slip){
   order.skuSource = 'packlist';
   if(slip.orderId) order.ref = slip.orderId;
 }
+function orderFromTracking(tracking, carrier, img, pageIndex){
+  return {
+    tracking: tracking,
+    carrier: carrier || dc(tracking) || 'Unknown',
+    hub:'', dest:'', recipient:'', city:'', weight:'', ref:'', shelf:'',
+    skus:[{sku:'UNKNOWN', qty:1, scanned:0}],
+    status:'pending', completedAt:null, labelDate:null, importedOn: todayISO(),
+    assignedTo:null, packedBy:null, orderStartTime:null, orderEndTime:null,
+    trackAliases:[],
+    pageImg: img || '',
+    pageIndex: pageIndex
+  };
+}
 function orderFromTikTok(slip){
   if(!slip) return null;
   var tracking = slip.tracking || (slip.orderId ? ('TT'+slip.orderId) : '');
@@ -3924,6 +3946,36 @@ async function parsePdf(file){
     var packListHits = 0;
     var pendingLabel = null;
     var pairedSlips = 0;
+    async function admitHeldLabel(){
+      if(!pendingLabel) return;
+      var held = pendingLabel;
+      pendingLabel = null;
+      var img = '';
+      try { img = held.canvas.toDataURL('image/jpeg', 0.85); } catch(e){}
+      var tracking = '', carrier = '';
+      try {
+        await ensureTesseract();
+        var ocr = await window.Tesseract.recognize(img, 'eng');
+        var text = (ocr && ocr.data && ocr.data.text) || '';
+        var best = whExtractBestTracking(text);
+        if(best && best.tracking){
+          tracking = best.tracking;
+          carrier = best.carrier || dc(best.tracking);
+        }
+      } catch(e){
+        dbg('  image label read failed p'+held.pageIndex+': '+(e&&e.message||e));
+      }
+      if(tracking){
+        var recovered = orderFromTracking(tracking, carrier, img, held.pageIndex);
+        if(applyPackListSku(recovered)) packListHits++;
+        out.push(recovered);
+        dbg('✓ single image label p'+held.pageIndex+' counted '+tracking);
+      } else {
+        window._skippedPages.push({ pageNum: held.pageIndex, tracking:'', carrier:'', tokens:[], img: img });
+        dbg('✗ image label p'+held.pageIndex+' had no tracking');
+      }
+      try { held.canvas.width = 0; held.canvas.height = 0; } catch(e2){}
+    }
 
     for(var p=1; p<=n; p++){
       // Yield to browser every 10 pages so UI stays responsive on iPad
@@ -4001,14 +4053,7 @@ async function parsePdf(file){
         }
         continue;
       }
-      words = gluePdfChars(words);
-
-      // Debug: only log first 3 pages in detail to avoid DOM flood
-      if(p <= 3){
-        dbg('\nPage '+p+' H='+H.toFixed(0));
-        words.forEach(function(w){ dbg('  top='+w.top.toFixed(1)+' x='+w.x.toFixed(1)+' "'+w.text+'"'); });
-      }
-
+      if(pendingLabel) await admitHeldLabel();
       var o = extractOrder(words, H, vp.width);
       if(!words.length){
         var blankVp = page.getViewport({scale: 2});
@@ -4178,10 +4223,16 @@ async function parsePdf(file){
         }
         var skipText = words.map(function(w){ return w.text; }).join(' ');
         var skipBest = whExtractBestTracking(skipText);
+        if(skipBest && skipBest.tracking){
+          var recovered = orderFromTracking(skipBest.tracking, skipBest.carrier || dc(skipBest.tracking), imgSkip, p);
+          if(applyPackListSku(recovered)) packListHits++;
+          out.push(recovered);
+          dbg('✓ p'+p+' counted from the label text: '+recovered.tracking);
+        } else {
         window._skippedPages.push({
           pageNum: p,
-          tracking: skipBest ? skipBest.tracking : '',
-          carrier: skipBest ? skipBest.carrier : '',
+          tracking: '',
+          carrier: '',
           tokens: words.map(function(w){ return w.text; }).filter(Boolean).slice(0, 60),
           img:     imgSkip
         });
@@ -4191,12 +4242,14 @@ async function parsePdf(file){
         // without reproducing it as one of the first 3 pages.
         dbg('✗ SKIP p'+p+' — tokens:');
         words.forEach(function(w){ dbg('    ['+w.text+']'); });
+        }
       }
 
       // Update progress every 5 pages
       if(p % 5 === 0) showDebug();
     }
 
+    if(pendingLabel) await admitHeldLabel();
     showDebug();
     // Release pdf.js document — frees all decoded page bitmaps from the worker.
     // Must happen before initOrders so the worker memory is freed promptly.
