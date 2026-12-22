@@ -3629,6 +3629,102 @@ function applyPackListSku(order){
   return true;
 }
 
+function cropTopShippingLabel(canvas){
+  var srcH = Math.round(canvas.height * (6/11));
+  if(srcH < 40 || srcH >= canvas.height - 8) return canvas.toDataURL('image/jpeg', 0.85);
+  var cut = document.createElement('canvas');
+  cut.width = canvas.width;
+  cut.height = srcH;
+  cut.getContext('2d').drawImage(canvas, 0, 0, canvas.width, srcH, 0, 0, canvas.width, srcH);
+  var url = cut.toDataURL('image/jpeg', 0.85);
+  cut.width = 0;
+  cut.height = 0;
+  return url;
+}
+function readTikTokSlip(words){
+  // TIKTOK_SLIP_IMPORT — seller PDFs put the carrier label and the pack slip in one file.
+  if(!words || !words.length) return null;
+  var compact = words.map(function(w){ return w.text; }).join(' ');
+  if(!/tiktok|packing\s*slip|pack\s*slip|seller\s*sku|卖家\s*sku|装箱单|抖音/i.test(compact)) return null;
+  var rows = {};
+  words.forEach(function(w){
+    var k = Math.round((w.top||0)/6)*6;
+    if(!rows[k]) rows[k] = [];
+    rows[k].push(w);
+  });
+  var keys = Object.keys(rows).map(Number).sort(function(a,b){ return a-b; });
+  var skuCol = -1, qtyCol = -1, headerKey = null;
+  keys.forEach(function(k){
+    var line = rows[k].slice().sort(function(a,b){ return a.x-b.x; });
+    var joined = line.map(function(w){ return w.text; }).join(' ');
+    if(!/sku|数量|qty|quantity/i.test(joined)) return;
+    line.forEach(function(w){
+      if(/seller\s*sku|^sku$|卖家sku|商家sku/i.test(w.text)) skuCol = w.x;
+      if(/qty|quantity|数量/i.test(w.text)) qtyCol = w.x;
+    });
+    if(skuCol >= 0) headerKey = k;
+  });
+  var skus = [];
+  function add(sku, qty){
+    sku = String(sku||'').toUpperCase().replace(/[^A-Z0-9\-]/g,'');
+    qty = parseInt(qty,10)||1;
+    if(!sku || sku.length<3 || !/[A-Z]/.test(sku)) return;
+    if(/^(SKU|QTY|TIKTOK|SHOP|ORDER|SELLER|NAME|ITEM|PACKING|SLIP)$/.test(sku)) return;
+    var prev = null;
+    for(var i=0;i<skus.length;i++){ if(skus[i].sku===sku){ prev = skus[i]; break; } }
+    if(prev){ if(qty>prev.qty) prev.qty = qty; return; }
+    skus.push({ sku:sku, qty:qty, scanned:0 });
+  }
+  if(headerKey != null){
+    keys.forEach(function(k){
+      if(k <= headerKey) return;
+      var line = rows[k];
+      var skuW = null, qtyW = null, bestS = 1e9, bestQ = 1e9;
+      line.forEach(function(w){
+        var ds = Math.abs((w.x||0) - skuCol);
+        if(ds < bestS && ds < 90){ bestS = ds; skuW = w; }
+        if(qtyCol >= 0){
+          var dq = Math.abs((w.x||0) - qtyCol);
+          if(dq < bestQ && dq < 60 && /^\d{1,3}$/.test(String(w.text||''))){ bestQ = dq; qtyW = w; }
+        }
+      });
+      if(skuW) add(skuW.text, qtyW ? qtyW.text : 1);
+    });
+  }
+  var re = /seller\s*sku[:\s]+([A-Z0-9][A-Z0-9\-]{2,40})/ig;
+  var m;
+  while((m = re.exec(compact))){
+    var after = compact.slice(m.index, m.index+90);
+    var qm = after.match(/qty[:\s]+(\d{1,3})|quantity[:\s]+(\d{1,3})|[x×]\s*(\d{1,3})/i);
+    add(m[1], qm ? (qm[1]||qm[2]||qm[3]) : 1);
+  }
+  var orderMatch = compact.match(/order\s*(?:id|number|#)?[:\s#]*(\d{12,22})/i);
+  var tracking = '';
+  try { tracking = matchTracking(words) || ''; } catch(e){}
+  if(!tracking && typeof whExtractBestTracking==='function'){
+    var best = whExtractBestTracking(compact);
+    if(best && best.tracking) tracking = best.tracking;
+  }
+  return { skus: skus, orderId: orderMatch ? orderMatch[1] : '', tracking: tracking };
+}
+function orderFromTikTok(slip){
+  if(!slip) return null;
+  var tracking = slip.tracking || (slip.orderId ? ('TT'+slip.orderId) : '');
+  if(!tracking) return null;
+  if(!slip.skus.length && !slip.tracking) return null;
+  return {
+    tracking: tracking,
+    carrier: slip.tracking ? dc(slip.tracking) : 'TikTok',
+    hub:'', dest:'', recipient:'', city:'', weight:'', ref: slip.orderId || '',
+    shelf:'',
+    skus: slip.skus.length ? slip.skus : [{sku:'UNKNOWN', qty:1, scanned:0}],
+    status:'pending', completedAt:null, labelDate:null, importedOn: todayISO(),
+    assignedTo:null, packedBy:null, orderStartTime:null, orderEndTime:null,
+    trackAliases: slip.tracking ? [String(slip.tracking).toUpperCase()] : [],
+    source:'tiktok', skuSource:'packlist'
+  };
+}
+
 async function parsePdf(file){
   if(typeof pdfjsLib==='undefined'){
     await new Promise(function(res,rej){
@@ -3703,6 +3799,46 @@ async function parsePdf(file){
       }
 
       var o = extractOrder(words, H, vp.width);
+      var slip = readTikTokSlip(words);
+      if(o && slip && slip.skus.length){
+        var blankSku = !o.skus || !o.skus.length || o.skus[0].sku==='UNKNOWN';
+        if(blankSku) o.skus = slip.skus;
+        o.source = 'tiktok';
+        o.skuSource = 'packlist';
+        if(slip.orderId) o.ref = slip.orderId;
+      }
+      if(!o && slip && slip.skus.length && !slip.tracking){
+        var prev = out[out.length-1];
+        var sameOrder = prev && slip.orderId && (prev.ref===slip.orderId || String(prev.tracking||'').indexOf(slip.orderId)>=0);
+        var followLabel = prev && (!prev.skus || !prev.skus.length || prev.skus[0].sku==='UNKNOWN');
+        if(prev && (sameOrder || (followLabel && prev.pageIndex===p-1))){
+          prev.skus = slip.skus;
+          prev.source = 'tiktok';
+          prev.skuSource = 'packlist';
+          if(slip.orderId) prev.ref = slip.orderId;
+          dbg('  tiktok pack slip p'+p+' → '+prev.tracking+' '+slip.skus.map(function(s){return s.sku+'×'+s.qty;}).join(', '));
+          continue;
+        }
+      }
+      if(!o && slip && !slip.tracking){
+        try{
+          await ensureTesseract();
+          pm('⟳ Reading TikTok label image on page '+p+'…');
+          var ttVp = page.getViewport({scale: IMG_SCALE});
+          var ttCanvas = document.createElement('canvas');
+          ttCanvas.width = ttVp.width; ttCanvas.height = ttVp.height;
+          await page.render({canvasContext: ttCanvas.getContext('2d'), viewport: ttVp}).promise;
+          var ttImg = ttCanvas.toDataURL('image/jpeg', 0.85);
+          ttCanvas.width = 0; ttCanvas.height = 0;
+          var ttOcr = await window.Tesseract.recognize(ttImg, 'eng');
+          var ttText = (ttOcr && ttOcr.data && ttOcr.data.text) || '';
+          var ttBest = whExtractBestTracking(ttText);
+          if(ttBest && ttBest.tracking) slip.tracking = ttBest.tracking;
+        }catch(e){
+          dbg('  TikTok image read failed on p'+p+': '+(e&&e.message||e));
+        }
+      }
+      if(!o && slip) o = orderFromTikTok(slip);
 
       // Narrow, targeted OCR rescue — ONLY for pages where text extraction
       // found essentially nothing (confirmed pattern: just a bare SKU*qty
@@ -3826,7 +3962,8 @@ async function parsePdf(file){
         ctx2.imageSmoothingEnabled = true;
         ctx2.imageSmoothingQuality = 'medium';
         await page.render({canvasContext:ctx2, viewport:vp2}).promise;
-        o.pageImg = canvas.toDataURL('image/jpeg', 0.80);
+        var tallSheet = (vp.height||0) / (vp.width||1) > 1.25;
+        o.pageImg = (o.source==='tiktok' && tallSheet) ? cropTopShippingLabel(canvas) : canvas.toDataURL('image/jpeg', 0.80);
         o.pageW   = vp2.width;
         o.pageH   = vp2.height;
         // Release canvas memory immediately
@@ -3875,7 +4012,13 @@ async function parsePdf(file){
     // Must happen before initOrders so the worker memory is freed promptly.
     try{ pdf.destroy(); }catch(e){}
 
-    if(!out.length){ pm(ui('⚠ No orders found — check debug log below','⚠ 没有识别到订单')); return; }
+    if(!out.length){
+      window._parsing = false;
+      dzSetParsingGlow(false);
+      pm(ui('⚠ No orders found — check debug log below','⚠ 没有识别到订单'));
+      renderSkippedPanel();
+      return;
+    }
     initOrders(out);
     // Persist raw PDF + order metadata to IndexedDB for refresh survival
     idbSaveBatch(abForIdb, out).catch(function(e){ console.warn('[idbSaveBatch]', e); });
@@ -3892,6 +4035,13 @@ async function parsePdf(file){
     renderSkippedPanel();
     // Only auto-navigate to Manager if every page parsed — if labels were missed,
     // stay on Import so the user can see the Missing Labels panel and reprint.
+    var tiktokOrders = out.filter(function(o){ return o && o.source==='tiktok' && o.pageImg; });
+    if(tiktokOrders.length && typeof printExternalLabels==='function'){
+      pm(msg+'  Opening '+tiktokOrders.length+' TikTok label'+(tiktokOrders.length===1?'':'s')+' with SKU and qty.');
+      setTimeout(function(){
+        printExternalLabels(tiktokOrders.map(function(o){ return o.tracking; }));
+      }, 400);
+    }
     if(!window._skippedPages || !window._skippedPages.length){
       setTimeout(function(){ gv('manager'); }, 800);
     }
