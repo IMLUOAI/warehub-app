@@ -2160,7 +2160,10 @@ async function renderOrderLabelImage(order){
 }
 async function printExternalLabels(ids){
   // LABEL_STAMP_PRINT — 4x6 carrier label, SKU band underneath so the barcode stays clear.
-  var list = (ids||[]).map(findExternalOrder).filter(Boolean);
+  var list = (ids||[]).map(function(id){
+    if(id && typeof id==='object') return id;
+    return findExternalOrder(id);
+  }).filter(Boolean);
   if(!list.length){ alert('Select an order that has a label.'); return; }
   var missingFile = list.filter(function(o){ return !o.hasLabel && !o.pageImg; });
   if(missingFile.length){
@@ -2173,10 +2176,9 @@ async function printExternalLabels(ids){
     var img = await renderOrderLabelImage(list[i]);
     if(!img){ alert('Could not read the label for '+(list[i].tracking||list[i].externalId||'that order')+'.'); return; }
     var lines = orderSkuLines(list[i]).map(function(line){ return '<div>'+escHtml(line)+'</div>'; }).join('');
-    var band = stamp
-      ? '<div class="sku-band">'+lines+'</div>'
-      : '';
-    pages.push('<div class="label-page'+(stamp?' stamped':'')+'"><img class="label-img" src="'+img+'"/>'+band+'</div>');
+    var burn = !!list[i].skuBurned;
+    var band = (stamp && !burn) ? '<div class="sku-band">'+lines+'</div>' : '';
+    pages.push('<div class="label-page'+((stamp && !burn)?' stamped':'')+'"><img class="label-img" src="'+img+'"/>'+band+'</div>');
   }
   var css = '*{margin:0;padding:0;box-sizing:border-box;}'
     +'@page{size:4in 6in;margin:0;}'
@@ -3629,16 +3631,67 @@ function applyPackListSku(order){
   return true;
 }
 
-function cropTopShippingLabel(canvas){
-  var srcH = Math.round(canvas.height * (6/11));
-  if(srcH < 40 || srcH >= canvas.height - 8) return canvas.toDataURL('image/jpeg', 0.85);
-  var cut = document.createElement('canvas');
-  cut.width = canvas.width;
-  cut.height = srcH;
-  cut.getContext('2d').drawImage(canvas, 0, 0, canvas.width, srcH, 0, 0, canvas.width, srcH);
-  var url = cut.toDataURL('image/jpeg', 0.85);
-  cut.width = 0;
-  cut.height = 0;
+function stampSkuOnLabel(canvas, lines){
+  var src = canvas.getContext('2d');
+  var w = canvas.width, h = canvas.height;
+  var step = 4;
+  var data = src.getImageData(0, 0, w, h).data;
+  function inkAt(x, y){
+    var p = (y * w + x) * 4;
+    return data[p] < 248 || data[p+1] < 248 || data[p+2] < 248;
+  }
+  var top = 0, bottom = h - 1, left = 0, right = w - 1;
+  while(top < bottom){
+    var hit = false;
+    for(var x=0; x<w; x+=step){ if(inkAt(x, top)){ hit = true; break; } }
+    if(hit) break;
+    top += step;
+  }
+  while(bottom > top){
+    var hitB = false;
+    for(var x2=0; x2<w; x2+=step){ if(inkAt(x2, bottom)){ hitB = true; break; } }
+    if(hitB) break;
+    bottom -= step;
+  }
+  while(left < right){
+    var hitL = false;
+    for(var y=0; y<h; y+=step){ if(inkAt(left, y)){ hitL = true; break; } }
+    if(hitL) break;
+    left += step;
+  }
+  while(right > left){
+    var hitR = false;
+    for(var y2=0; y2<h; y2+=step){ if(inkAt(right, y2)){ hitR = true; break; } }
+    if(hitR) break;
+    right -= step;
+  }
+  var cropW = Math.max(80, right - left);
+  var cropH = Math.max(80, bottom - top);
+  var frameH = Math.round(cropW * 1.5);
+  var band = Math.max(64, Math.round(cropW * 0.18));
+  var out = document.createElement('canvas');
+  out.width = cropW;
+  out.height = frameH;
+  var ctx = out.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, cropW, frameH);
+  var drawH = frameH - band;
+  ctx.drawImage(canvas, left, top, cropW, Math.min(cropH, drawH), 0, 0, cropW, drawH);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, frameH - band, cropW, band);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, frameH - band, cropW, 4);
+  var rows = lines && lines.length ? lines : ['SKU: —'];
+  var fontPx = Math.max(22, Math.floor((band - 16) / rows.length));
+  ctx.fillStyle = '#000';
+  ctx.font = '900 '+fontPx+'px Arial, sans-serif';
+  ctx.textBaseline = 'middle';
+  rows.forEach(function(line, i){
+    ctx.fillText(line, 16, frameH - band + band * (i + 0.5) / rows.length, cropW - 32);
+  });
+  var url = out.toDataURL('image/jpeg', 0.92);
+  out.width = 0;
+  out.height = 0;
   return url;
 }
 function gluePdfChars(words){
@@ -3870,6 +3923,7 @@ async function parsePdf(file){
     var out = [];
     var packListHits = 0;
     var pendingLabel = null;
+    var pairedSlips = 0;
 
     for(var p=1; p<=n; p++){
       // Yield to browser every 10 pages so UI stays responsive on iPad
@@ -3898,15 +3952,6 @@ async function parsePdf(file){
           return {text:it.str.trim(), x:it.transform[4], top:H-it.transform[5], size:size, blx:blx/bl, bly:bly/bl};
         });
       var slip = readTikTokSlip(words);
-      words = gluePdfChars(words);
-
-      // Debug: only log first 3 pages in detail to avoid DOM flood
-      if(p <= 3){
-        dbg('\nPage '+p+' H='+H.toFixed(0));
-        words.forEach(function(w){ dbg('  top='+w.top.toFixed(1)+' x='+w.x.toFixed(1)+' "'+w.text+'"'); });
-      }
-
-      var o = extractOrder(words, H, vp.width);
       if(slip && slip.packingSlip){
         var host = null;
         for(var hi=out.length-1; hi>=0; hi--){
@@ -3920,6 +3965,14 @@ async function parsePdf(file){
             else if(/^\d{12}$/.test(trackNo)) trackCarrier = 'FedEx';
             else trackCarrier = 'TikTok';
           }
+          var skuLines = (slip.skus&&slip.skus.length ? slip.skus : [{sku:'—', qty:1}]).map(function(s){
+            return 'SKU: '+s.sku+' ×'+(parseInt(s.qty,10)||1);
+          });
+          var stampedImg = '';
+          try { stampedImg = stampSkuOnLabel(pendingLabel.canvas, skuLines); } catch(e){ stampedImg = ''; }
+          if(!stampedImg){
+            try { stampedImg = pendingLabel.canvas.toDataURL('image/jpeg', 0.92); } catch(e2){ stampedImg = ''; }
+          }
           host = {
             tracking: trackNo, carrier: trackCarrier, hub:'', dest:'', recipient:'', city:'', weight:'',
             ref: slip.orderId || '', shelf:'',
@@ -3927,24 +3980,36 @@ async function parsePdf(file){
             status:'pending', completedAt:null, labelDate:null, importedOn: todayISO(),
             assignedTo:null, packedBy:null, orderStartTime:null, orderEndTime:null,
             trackAliases: pendingLabel.tracks || [],
-            source:'tiktok', skuSource:'packlist',
-            pageImg: pendingLabel.img, pageIndex: pendingLabel.pageIndex,
+            source:'tiktok', skuSource:'packlist', skuBurned: !!stampedImg,
+            pageImg: stampedImg, pageIndex: pendingLabel.pageIndex,
             pageW: pendingLabel.w, pageH: pendingLabel.h
           };
+          try { pendingLabel.canvas.width = 0; pendingLabel.canvas.height = 0; } catch(e3){}
           out.push(host);
           pendingLabel = null;
-          dbg('  tiktok image label p'+host.pageIndex+' + slip p'+p+' → '+host.tracking+' '+(host.skus||[]).map(function(s){return s.sku+'×'+s.qty;}).join(', '));
+          pairedSlips++;
+          dbg('  tiktok image label p'+host.pageIndex+' + slip p'+p+' → '+host.tracking+' '+skuLines.join(', '));
           continue;
         }
         if(host){
           applyTikTokSlip(host, slip);
           pendingLabel = null;
+          pairedSlips++;
           dbg('  tiktok pack slip p'+p+' → '+host.tracking+' '+(slip.skus||[]).map(function(s){return s.sku+'×'+s.qty;}).join(', '));
         } else {
           dbg('  tiktok pack slip p'+p+' had no label in front of it');
         }
         continue;
       }
+      words = gluePdfChars(words);
+
+      // Debug: only log first 3 pages in detail to avoid DOM flood
+      if(p <= 3){
+        dbg('\nPage '+p+' H='+H.toFixed(0));
+        words.forEach(function(w){ dbg('  top='+w.top.toFixed(1)+' x='+w.x.toFixed(1)+' "'+w.text+'"'); });
+      }
+
+      var o = extractOrder(words, H, vp.width);
       if(!words.length){
         var blankVp = page.getViewport({scale: 2});
         var blankCanvas = document.createElement('canvas');
@@ -3953,13 +4018,11 @@ async function parsePdf(file){
         await page.render({canvasContext: blankCanvas.getContext('2d'), viewport: blankVp}).promise;
         pendingLabel = {
           pageIndex: p,
-          img: blankCanvas.toDataURL('image/jpeg', 0.92),
+          canvas: blankCanvas,
           w: blankVp.width,
           h: blankVp.height,
           tracks: []
         };
-        blankCanvas.width = 0;
-        blankCanvas.height = 0;
         dbg('  image label page '+p+' held for the packing slip');
         continue;
       }
@@ -4090,7 +4153,7 @@ async function parsePdf(file){
         ctx2.imageSmoothingQuality = 'medium';
         await page.render({canvasContext:ctx2, viewport:vp2}).promise;
         var tallSheet = (vp.height||0) / (vp.width||1) > 1.25;
-        o.pageImg = (o.source==='tiktok' && tallSheet) ? cropTopShippingLabel(canvas) : canvas.toDataURL('image/jpeg', 0.80);
+        o.pageImg = canvas.toDataURL('image/jpeg', 0.80);
         o.pageW   = vp2.width;
         o.pageH   = vp2.height;
         // Release canvas memory immediately
@@ -4151,23 +4214,24 @@ async function parsePdf(file){
     idbSaveBatch(abForIdb, out).catch(function(e){ console.warn('[idbSaveBatch]', e); });
     window._parsing = false;
     dzSetParsingGlow(false);
-    var skipped = n - out.length;
+    var skipped = n - out.length - pairedSlips;
+    if(skipped < 0) skipped = 0;
     var msg = '✓ '+out.length+'/'+n+' label(s) parsed.';
     if(packListHits) msg += '  '+packListHits+' filled from the pack list.';
     if(skipped > 0){
       msg += '  ⚠ '+skipped+' page(s) skipped — see Missing Labels panel below.';
     }
+    var tiktokOrders = out.filter(function(o){ return o && o.source==='tiktok' && o.pageImg; });
+    if(tiktokOrders.length){
+      msg = '✓ '+tiktokOrders.length+' TikTok label'+(tiktokOrders.length===1?'':'s')+' with SKU and qty. '+tiktokOrders.map(function(o){
+        return (o.skus||[]).map(function(s){ return 'SKU: '+s.sku+' ×'+(s.qty||1); }).join(', ');
+      }).join(' · ');
+    }
     pm(msg);
     // Show/refresh the missing-labels panel immediately
     renderSkippedPanel();
-    // Only auto-navigate to Manager if every page parsed — if labels were missed,
-    // stay on Import so the user can see the Missing Labels panel and reprint.
-    var tiktokOrders = out.filter(function(o){ return o && o.source==='tiktok' && o.pageImg; });
     if(tiktokOrders.length && typeof printExternalLabels==='function'){
-      pm(msg+'  Opening '+tiktokOrders.length+' TikTok label'+(tiktokOrders.length===1?'':'s')+' with SKU and qty.');
-      setTimeout(function(){
-        printExternalLabels(tiktokOrders.map(function(o){ return o.tracking; }));
-      }, 400);
+      setTimeout(function(){ printExternalLabels(tiktokOrders); }, 400);
     }
     if(!window._skippedPages || !window._skippedPages.length){
       setTimeout(function(){ gv('manager'); }, 800);
