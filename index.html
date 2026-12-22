@@ -839,6 +839,10 @@ body.station-mode #pack-left{font-size:120px;}
             <input id="ext-show" type="checkbox" onchange="saveExternalSettings()"/>
             Show External Orders in the menu
           </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:8px;">
+            <input id="label-stamp" type="checkbox" checked onchange="saveLabelStamp()"/>
+            Stamp SKU and qty on printed labels
+          </label>
           <input id="ext-label" type="text" placeholder="Section name, for example Website Orders" onchange="saveExternalSettings()" style="width:100%;padding:8px 10px;font-size:12px;border-radius:7px;margin-bottom:8px;background:var(--bg,#0a0f18);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>
           <div style="font-size:10px;color:var(--td);margin-bottom:6px;">POST https://api.wareplatform.com/api/v1/orders</div>
           <pre id="ext-sample" style="font-size:10px;color:var(--td);line-height:1.5;font-family:monospace;background:var(--bg,#0a0f18);padding:10px;border-radius:6px;white-space:pre-wrap;margin:0 0 8px;">Header: X-API-Key: wh_live_…
@@ -1080,9 +1084,11 @@ body.station-mode #pack-left{font-size:120px;}
         <select id="external-filter" onchange="renderExternalOrders()" style="padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font:inherit;">
           <option value="">All channels</option>
         </select>
+        <button type="button" class="btn" onclick="printSelectedExternalLabels()">Print selected labels</button>
         <button type="button" class="btn" onclick="renderExternalOrders()">Refresh</button>
       </div>
     </div>
+    <div id="external-attention" style="display:none;font-size:12px;color:#fb7185;"></div>
     <div id="external-list" style="display:flex;flex-direction:column;gap:10px;"></div>
   </div>
 
@@ -1322,6 +1328,7 @@ body.station-mode #pack-left{font-size:120px;}
         <div id="scan-row">
           <div id="scan-mode-lbl" style="font-size:9px;letter-spacing:2px;color:var(--td);white-space:nowrap;flex-shrink:0;">SCAN →</div>
           <input id="scan-in" placeholder="Scan shipping label to begin…" data-i18n-placeholder="pack_scan_placeholder" autocomplete="off" onkeydown="mainScanKeyHandler(event)"/>
+          <button id="print-stamped-btn" class="btn" type="button" onclick="printActiveStampedLabel()" style="display:none;">Print label</button>
           <button id="station-mode-btn" class="btn" onclick="toggleStationMode()" data-i18n="pack_station_mode">Station mode</button><button id="station-exit" class="btn" style="display:none;position:fixed;top:10px;right:10px;z-index:50;" onclick="toggleStationMode()" data-i18n="pack_exit_station">Exit station</button><div id="scan-fb">ready…</div>
         </div>
         <div id="pack-remaining">
@@ -2004,6 +2011,7 @@ function renderExternalOrders(){
     var money = externalMoney(o.orderTotalCents, o.currency);
     var when = o.paidAt ? new Date(o.paidAt).toLocaleString() : (o.importedOn||'');
     var status = o.status==='done' ? 'Packed' : 'Pending';
+    var noSku = !(o.skus||[]).some(function(s){ return s && s.sku && s.sku!=='UNKNOWN'; });
     var track = o.tracking
       ? '<div style="font-family:ui-monospace,monospace;">'+escHtml(o.tracking)+' · '+escHtml(o.carrier||'')+'</div>'
       : '<div style="color:var(--td);">No label yet</div>';
@@ -2015,7 +2023,7 @@ function renderExternalOrders(){
       + (o.externalOrderNumber?'<div style="font-size:12px;">#'+escHtml(o.externalOrderNumber)+'</div>':'')+'</div></div>'
       + '<div style="margin-top:8px;font-weight:700;">'+escHtml(o.shipCity||'')+(o.shipState?' '+escHtml(o.shipState):'')+(o.shipZip?' '+escHtml(o.shipZip):'')+'</div>'
       + '<div style="white-space:pre-wrap;font-size:13px;">'+escHtml(addr)+'</div>'
-      + '<div style="margin-top:6px;">'+skus+'</div>'
+      + '<div style="margin-top:6px;">'+(noSku ? '<span style="color:#fb7185;font-weight:700;">Needs attention · SKU: —</span> · ' : '')+skus+'</div>'
       + (o.note ? '<div style="margin-top:6px;color:var(--td);">Note: '+escHtml(o.note)+'</div>' : '')
       + '<div style="margin-top:6px;font-size:12px;">'+escHtml(when)+(money?' · '+escHtml(money):'')+'</div>'
       + '<div style="margin-top:4px;font-size:11px;color:var(--td);font-family:ui-monospace,monospace;">'+escHtml(o.externalId||'')+'</div>'
@@ -2026,10 +2034,18 @@ function renderExternalOrders(){
       + ['','USPS','UPS','FedEx','Other'].map(function(c){ return '<option'+(o.carrier===c?' selected':'')+'>'+c+'</option>'; }).join('')
       + '</select>'
       + '<button type="button" class="btn" onclick="saveExternalTracking(\''+escHtml(id)+'\')">Save</button>'
-      + '<button type="button" class="btn" onclick="printExternalSlip(\''+escHtml(id)+'\')">Print slip</button>'
+      + '<label class="btn" style="cursor:pointer;">Upload label<input type="file" accept="application/pdf" style="display:none;" onchange="uploadExternalLabel(\''+escHtml(id)+'\', this)"/></label>'
+      + '<button type="button" class="btn" onclick="printExternalLabels([\''+escHtml(id)+'\'])">'+(o.hasLabel||o.pageImg?'Print label':'Print label')+'</button>'
+      + '<label style="font-size:11px;color:var(--td);display:flex;align-items:center;gap:4px;"><input type="checkbox" class="ext-print-pick" data-id="'+escHtml(id)+'"/> Batch</label>'
       + (String(o.source)==='test' ? '<button type="button" class="btn" onclick="deleteExternalOrder(\''+escHtml(id)+'\')">Delete test</button>' : '')
       + '</div></section>';
   }).join('');
+  var attention = document.getElementById('external-attention');
+  if(attention){
+    var missing = rows.filter(function(o){ return !(o.skus||[]).some(function(s){ return s && s.sku && s.sku!=='UNKNOWN'; }); });
+    attention.style.display = missing.length ? '' : 'none';
+    attention.textContent = missing.length ? (missing.length+' order'+(missing.length===1?'':'s')+' need a SKU before the label can be stamped. They will print as SKU: —.') : '';
+  }
   refreshExternalNav();
 }
 async function saveExternalTracking(id){
@@ -2072,6 +2088,122 @@ function printExternalSlip(id){
     + (o.note?'<div>Note: '+escHtml(o.note)+'</div>':'')
     + '</div>';
   printLabelChunk('body{margin:0;}', html);
+}
+function labelStampOn(){
+  return !window._labelStamp || window._labelStamp.on !== false;
+}
+function saveLabelStamp(){
+  var el = document.getElementById('label-stamp');
+  window._labelStamp = { on: !(el && el.checked === false) };
+  if(window.apiSaveSettings) window.apiSaveSettings({ label_stamp: window._labelStamp });
+}
+function fillLabelStamp(){
+  var el = document.getElementById('label-stamp');
+  if(!el) return;
+  el.checked = labelStampOn();
+}
+function orderSkuLines(order){
+  var lines = (order && order.skus || []).filter(function(s){ return s && s.sku && s.sku !== 'UNKNOWN'; });
+  if(!lines.length) return ['SKU: —'];
+  return lines.map(function(s){ return 'SKU: '+s.sku+' ×'+(parseInt(s.qty,10)||1); });
+}
+function findExternalOrder(id){
+  return (window._accountTodayOrders||[]).concat(orders||[]).find(function(x){ return x && (x.apiId===id || x.tracking===id); });
+}
+async function ensurePdfJs(){
+  if(typeof pdfjsLib!=='undefined') return;
+  await new Promise(function(res, rej){
+    var s=document.createElement('script');
+    s.src='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+    s.onload=res; s.onerror=rej;
+    document.head.appendChild(s);
+  });
+  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+async function uploadExternalLabel(id, input){
+  var file = input && input.files && input.files[0];
+  if(input) input.value = '';
+  if(!file) return;
+  if(!window.warehubApi){ alert('Sign in first.'); return; }
+  var buf = await file.arrayBuffer();
+  var bytes = new Uint8Array(buf);
+  var bin = '';
+  for(var i=0;i<bytes.length;i+=0x8000){
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i+0x8000));
+  }
+  var pdf = btoa(bin);
+  var result = await window.warehubApi('PUT', '/api/orders/'+encodeURIComponent(id)+'/label', { pdf: pdf }).catch(function(e){ return { error: e.message }; });
+  if(!result || result.error){ alert((result && result.error) || 'The label was not saved.'); return; }
+  var order = findExternalOrder(id);
+  if(order) order.hasLabel = true;
+  renderExternalOrders();
+}
+async function renderOrderLabelImage(order){
+  if(order && order.pageImg && !order.hasLabel) return order.pageImg;
+  if(!order || !order.hasLabel || !order.apiId || !window.warehubApi){
+    return order && order.pageImg ? order.pageImg : '';
+  }
+  var result = await window.warehubApi('GET', '/api/orders/'+encodeURIComponent(order.apiId)+'/label').catch(function(){ return null; });
+  if(!result || !result.pdf) return order.pageImg || '';
+  await ensurePdfJs();
+  var raw = atob(result.pdf);
+  var data = new Uint8Array(raw.length);
+  for(var i=0;i<raw.length;i++) data[i] = raw.charCodeAt(i);
+  var pdf = await pdfjsLib.getDocument({ data: data }).promise;
+  var page = await pdf.getPage(1);
+  var vp = page.getViewport({ scale: 2 });
+  var canvas = document.createElement('canvas');
+  canvas.width = vp.width;
+  canvas.height = vp.height;
+  await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+  return canvas.toDataURL('image/jpeg', 0.92);
+}
+async function printExternalLabels(ids){
+  // LABEL_STAMP_PRINT — 4x6 carrier label, SKU band underneath so the barcode stays clear.
+  var list = (ids||[]).map(findExternalOrder).filter(Boolean);
+  if(!list.length){ alert('Select an order that has a label.'); return; }
+  var missingFile = list.filter(function(o){ return !o.hasLabel && !o.pageImg; });
+  if(missingFile.length){
+    alert('Upload the carrier label PDF first. '+missingFile.length+' selected order'+(missingFile.length===1?' has':'s have')+' no label file.');
+    return;
+  }
+  var stamp = labelStampOn();
+  var pages = [];
+  for(var i=0;i<list.length;i++){
+    var img = await renderOrderLabelImage(list[i]);
+    if(!img){ alert('Could not read the label for '+(list[i].tracking||list[i].externalId||'that order')+'.'); return; }
+    var lines = orderSkuLines(list[i]).map(function(line){ return '<div>'+escHtml(line)+'</div>'; }).join('');
+    var band = stamp
+      ? '<div class="sku-band">'+lines+'</div>'
+      : '';
+    pages.push('<div class="label-page'+(stamp?' stamped':'')+'"><img class="label-img" src="'+img+'"/>'+band+'</div>');
+  }
+  var css = '*{margin:0;padding:0;box-sizing:border-box;}'
+    +'@page{size:4in 6in;margin:0;}'
+    +'html,body{margin:0;background:#fff;}'
+    +'.label-page{width:4in;height:6in;position:relative;page-break-after:always;overflow:hidden;background:#fff;}'
+    +'.label-page:last-child{page-break-after:auto;}'
+    +'.label-img{position:absolute;top:0;left:0;width:4in;height:6in;object-fit:contain;object-position:top center;}'
+    +'.label-page.stamped .label-img{height:5.1in;}'
+    +'.sku-band{position:absolute;left:0;right:0;bottom:0;height:0.9in;background:#fff;color:#000;border-top:3px solid #000;display:flex;flex-direction:column;justify-content:center;padding:4px 10px;}'
+    +'.sku-band div{font-family:Arial,sans-serif;font-weight:900;font-size:16px;line-height:1.15;letter-spacing:0;}';
+  printLabelChunk(css, pages.join(''));
+}
+function printSelectedExternalLabels(){
+  var ids = Array.prototype.map.call(document.querySelectorAll('.ext-print-pick:checked'), function(el){ return el.getAttribute('data-id'); });
+  if(!ids.length){ alert('Check Batch on the orders to print.'); return; }
+  printExternalLabels(ids);
+}
+function refreshStampedPrintButton(){
+  var btn = document.getElementById('print-stamped-btn');
+  if(!btn) return;
+  var show = activeOrder && (activeOrder.hasLabel || activeOrder.pageImg);
+  btn.style.display = show ? '' : 'none';
+}
+function printActiveStampedLabel(){
+  if(!activeOrder){ alert('Scan a label first.'); return; }
+  var id = activeOrder.apiId || activeOrder.tracking;
+  printExternalLabels([id]);
 }
 function recentDayISOs(n){
   var out = [];
@@ -7426,6 +7558,7 @@ function buildPickGuideHtml(order){
 }
 
 function renderActiveCard(){
+  if(typeof refreshStampedPrintButton==='function') refreshStampedPrintButton();
   var acTop=document.getElementById('ac-top');
   var acTrack=document.getElementById('ac-track');
   var acDest=document.getElementById('ac-dest');
@@ -15664,6 +15797,7 @@ function aiDoActions(actions){
       currency: o.currency || 'USD',
       paidAt: o.paid_at || '',
       note: o.note || '',
+      hasLabel: !!o.has_label,
       orderStartTime: null, orderEndTime: null
     };
   }
@@ -16073,6 +16207,8 @@ function aiDoActions(actions){
     }
     if(typeof applyBrandLogo === 'function') applyBrandLogo();
     if(s.external_orders && typeof s.external_orders === 'object') window._externalSettings = s.external_orders;
+    if(s.label_stamp && typeof s.label_stamp === 'object') window._labelStamp = s.label_stamp;
+    if(typeof fillLabelStamp === 'function') fillLabelStamp();
     if(typeof fillExternalSettingsForm === 'function') fillExternalSettingsForm();
     if(typeof refreshExternalNav === 'function') refreshExternalNav();
     var me = window._clerkUser && window._clerkUser.id;
