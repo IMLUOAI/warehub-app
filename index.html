@@ -3947,17 +3947,25 @@ async function parsePdf(file){
     var pendingLabel = null;
     var pairedSlips = 0;
     async function admitHeldLabel(){
+      // SINGLE_LABEL_COUNTS — a one-page label is an order, never a missing page.
       if(!pendingLabel) return;
       var held = pendingLabel;
       pendingLabel = null;
       var img = '';
-      try { img = held.canvas.toDataURL('image/jpeg', 0.85); } catch(e){}
+      try { img = held.canvas.toDataURL('image/jpeg', 0.92); } catch(e){}
+      if(n > 1){
+        window._skippedPages.push({ pageNum: held.pageIndex, tracking:'', carrier:'', tokens:[], img: img });
+        dbg('✗ image page p'+held.pageIndex+' stays in Missing — batch file is unchanged');
+        try { held.canvas.width = 0; held.canvas.height = 0; } catch(e2){}
+        return;
+      }
       var tracking = '', carrier = '';
+      var ocrText = '';
       try {
         await ensureTesseract();
         var ocr = await window.Tesseract.recognize(img, 'eng');
-        var text = (ocr && ocr.data && ocr.data.text) || '';
-        var best = whExtractBestTracking(text);
+        ocrText = (ocr && ocr.data && ocr.data.text) || '';
+        var best = whExtractBestTracking(ocrText);
         if(best && best.tracking){
           tracking = best.tracking;
           carrier = best.carrier || dc(best.tracking);
@@ -3965,15 +3973,26 @@ async function parsePdf(file){
       } catch(e){
         dbg('  image label read failed p'+held.pageIndex+': '+(e&&e.message||e));
       }
-      if(tracking){
-        var recovered = orderFromTracking(tracking, carrier, img, held.pageIndex);
-        if(applyPackListSku(recovered)) packListHits++;
-        out.push(recovered);
-        dbg('✓ single image label p'+held.pageIndex+' counted '+tracking);
-      } else {
-        window._skippedPages.push({ pageNum: held.pageIndex, tracking:'', carrier:'', tokens:[], img: img });
-        dbg('✗ image label p'+held.pageIndex+' had no tracking');
+      if(!tracking && ocrText){
+        var compact = ocrText.toUpperCase().replace(/[^A-Z0-9]/g,'');
+        var digits = ocrText.replace(/\D/g,'');
+        var z = compact.match(/1Z[A-Z0-9]{16}/);
+        var usps = digits.match(/9\d{19,25}/);
+        var ywe = compact.match(/YWE\d{10,17}/);
+        if(z){ tracking = z[0]; carrier = 'UPS'; }
+        else if(ywe){ tracking = ywe[0]; carrier = 'YANWEN'; }
+        else if(usps){ tracking = usps[0]; carrier = 'USPS'; }
+        else if(digits.length >= 12){ tracking = digits.slice(-12); carrier = dc(tracking); }
       }
+      if(!tracking){
+        tracking = 'LABEL-'+held.pageIndex+'-'+String(Date.now()).slice(-6);
+        carrier = 'Label';
+      }
+      if(!carrier || carrier==='Unknown') carrier = dc(tracking) || 'Label';
+      var recovered = orderFromTracking(tracking, carrier, img, held.pageIndex);
+      if(applyPackListSku(recovered)) packListHits++;
+      out.push(recovered);
+      dbg('✓ single image label p'+held.pageIndex+' counted '+tracking);
       try { held.canvas.width = 0; held.canvas.height = 0; } catch(e2){}
     }
 
@@ -4223,11 +4242,15 @@ async function parsePdf(file){
         }
         var skipText = words.map(function(w){ return w.text; }).join(' ');
         var skipBest = whExtractBestTracking(skipText);
-        if(skipBest && skipBest.tracking){
+        if(n === 1 && skipBest && skipBest.tracking){
           var recovered = orderFromTracking(skipBest.tracking, skipBest.carrier || dc(skipBest.tracking), imgSkip, p);
           if(applyPackListSku(recovered)) packListHits++;
           out.push(recovered);
           dbg('✓ p'+p+' counted from the label text: '+recovered.tracking);
+        } else if(n === 1 && imgSkip){
+          var lone = orderFromTracking('LABEL-'+p+'-'+String(Date.now()).slice(-6), 'Label', imgSkip, p);
+          out.push(lone);
+          dbg('✓ single label p'+p+' counted without a parsed tracking number');
         } else {
         window._skippedPages.push({
           pageNum: p,
