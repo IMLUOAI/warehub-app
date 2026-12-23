@@ -3947,7 +3947,7 @@ async function parsePdf(file){
     var pendingLabel = null;
     var pairedSlips = 0;
     async function admitHeldLabel(){
-      // SINGLE_LABEL_COUNTS — a one-page label is an order, never a missing page.
+      // SINGLE_LABEL_COUNTS — one page counts only when a real tracking number is on it.
       if(!pendingLabel) return;
       var held = pendingLabel;
       pendingLabel = null;
@@ -3982,11 +3982,12 @@ async function parsePdf(file){
         if(z){ tracking = z[0]; carrier = 'UPS'; }
         else if(ywe){ tracking = ywe[0]; carrier = 'YANWEN'; }
         else if(usps){ tracking = usps[0]; carrier = 'USPS'; }
-        else if(digits.length >= 12){ tracking = digits.slice(-12); carrier = dc(tracking); }
       }
       if(!tracking){
-        tracking = 'LABEL-'+held.pageIndex+'-'+String(Date.now()).slice(-6);
-        carrier = 'Label';
+        window._skippedPages.push({ pageNum: held.pageIndex, tracking:'', carrier:'', tokens:[], img: img });
+        dbg('✗ single image label p'+held.pageIndex+' has no tracking number — left in Missing');
+        try { held.canvas.width = 0; held.canvas.height = 0; } catch(e2){}
+        return;
       }
       if(!carrier || carrier==='Unknown') carrier = dc(tracking) || 'Label';
       var recovered = orderFromTracking(tracking, carrier, img, held.pageIndex);
@@ -4247,10 +4248,6 @@ async function parsePdf(file){
           if(applyPackListSku(recovered)) packListHits++;
           out.push(recovered);
           dbg('✓ p'+p+' counted from the label text: '+recovered.tracking);
-        } else if(n === 1 && imgSkip){
-          var lone = orderFromTracking('LABEL-'+p+'-'+String(Date.now()).slice(-6), 'Label', imgSkip, p);
-          out.push(lone);
-          dbg('✓ single label p'+p+' counted without a parsed tracking number');
         } else {
         window._skippedPages.push({
           pageNum: p,
