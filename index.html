@@ -1540,6 +1540,11 @@ body.station-mode #pack-left{font-size:120px;}
           <button class="btn" onclick="gv('receiving')" style="border-color:var(--cy);color:var(--cy);">Receive stock</button>
         </div>
       </div>
+      <label style="display:block;margin:-6px 0 12px;font-size:12px;color:var(--td);">
+        Keep areas
+        <input id="inv-keep-areas" value="W-1, B-1, C-1, R-1, R-2, R-3, A-1" onchange="inventorySaveAreas()" style="display:block;width:100%;max-width:520px;margin-top:4px;padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;font-size:13px;"/>
+        <span style="display:block;margin-top:4px;line-height:1.45;">Import replaces this account’s inventory. Locations outside this list are deleted. Clear the box to keep every location on the sheet.</span>
+      </label>
       <div id="loc-sync-status" style="font-size:10px;color:var(--td);margin-bottom:10px;min-height:14px;"></div>
       <div id="inv-map-panel" style="display:none;margin-bottom:14px;border:1px solid var(--cy);border-radius:10px;background:var(--sur);padding:12px;">
         <div style="font-size:10px;letter-spacing:2px;color:var(--cy);font-weight:700;">STANDARDIZE THIS SHEET</div>
@@ -7818,9 +7823,6 @@ async function locationsRefreshFromAccount(){
     var rec = await api('GET', '/api/receiving').catch(function(){ return null; });
     if(rec && Array.isArray(rec.receiving)) rows = rows.concat(rec.receiving);
     window._receivedRows = rows;
-    rows.forEach(function(row){
-      addSkuToLocation(row.location, row.sku, row.qty);
-    });
   }
   renderLocations();
 }
@@ -7869,12 +7871,6 @@ function locationsRenderByLocation(inv, q){
   var html = '';
   locs.forEach(function(loc){
     var skus = ((inv[loc] && inv[loc].skus) || []).slice();
-    (window._receivedRows || []).forEach(function(row){
-      if(locationKey(row.location) !== loc || !row.sku) return;
-      if(!skus.some(function(s){ return String(s.sku).toUpperCase()===String(row.sku).toUpperCase(); })){
-        skus.push({sku:row.sku, qty:row.qty||1, received:true});
-      }
-    });
     skus = skus.filter(function(s){
       if(!q) return true;
       return (s.sku || '').toUpperCase().indexOf(q) >= 0 || (s.barcode || '').toUpperCase().indexOf(q) >= 0 || loc.toUpperCase().indexOf(q) >= 0;
@@ -11457,23 +11453,59 @@ function inventoryCodesFromRow(rawSku, rawBarcode){
   splitSkuCodes(rawBarcode).forEach(function(c){ if(codes.indexOf(c)<0) codes.push(c); });
   return codes;
 }
+function inventoryAreaList(){
+  var el = document.getElementById('inv-keep-areas');
+  var raw = '';
+  if(el) raw = el.value;
+  else {
+    try { raw = localStorage.getItem('warehub_inventory_areas') || ''; } catch(e){}
+  }
+  if(!String(raw).trim() && el && !el.dataset.cleared) raw = 'W-1, B-1, C-1, R-1, R-2, R-3, A-1';
+  return String(raw||'').split(/[,，]+/).map(function(s){ return s.trim().toUpperCase(); }).filter(Boolean);
+}
+function inventorySaveAreas(){
+  var el = document.getElementById('inv-keep-areas');
+  if(!el) return;
+  el.dataset.cleared = el.value.trim() ? '' : '1';
+  try { localStorage.setItem('warehub_inventory_areas', el.value); } catch(e){}
+}
+(function(){
+  var el = document.getElementById('inv-keep-areas');
+  if(!el) return;
+  try {
+    var saved = localStorage.getItem('warehub_inventory_areas');
+    if(saved !== null){
+      el.value = saved;
+      if(!saved.trim()) el.dataset.cleared = '1';
+    }
+  } catch(e){}
+})();
+function inventoryLocationKept(loc){
+  var areas = inventoryAreaList();
+  if(!areas.length) return true;
+  var s = rackNormalise(loc);
+  return areas.some(function(a){ return s===a || s.indexOf(a+'-')===0; });
+}
 function inventoryApplyRows(records){
-  if(!window._inventoryData) window._inventoryData = {};
   var bins = {};
   var skuCount = 0;
   var pairCount = 0;
+  var dropped = 0;
+  var bySku = {};
+  try { localStorage.setItem(fnskuStoreKey(), '{}'); } catch(e){}
+  window._skuAliases = {};
   (records||[]).forEach(function(r){
     var codes = inventoryCodesFromRow(r.sku, r.barcode);
-    var loc = String(r.location||'').trim().toUpperCase();
-    if(!codes.length) return;
+    var loc = rackNormalise(r.location||'');
+    if(!codes.length || !loc) return;
+    if(!inventoryLocationKept(loc)){ dropped++; return; }
+    var qty = parseFloat(r.qty);
+    if(!(qty > 0)){ dropped++; return; }
     if(codes.length>1){ linkSkuCodes(codes); pairCount++; }
-    if(!loc) return;
     var fn = codes.filter(function(c){ return /^(X00|B0)/.test(c); });
     var seller = codes.filter(function(c){ return !/^(X00|B0)/.test(c); });
     var sku = seller[0] || codes[0];
     var barcode = (fn[0] && fn[0]!==sku) ? fn[0] : (codes.filter(function(c){ return c!==sku; })[0] || '');
-    var qty = parseFloat(r.qty);
-    if(!(qty > 0)) return;
     if(!bins[loc]) bins[loc] = {skus:[], area: String(r.area||'').trim()};
     bins[loc].skus.push({
       sku: sku,
@@ -11483,15 +11515,21 @@ function inventoryApplyRows(records){
       barcode: barcode,
       aliases: codes.filter(function(c){ return c!==sku; })
     });
+    if(!bySku[sku] || (!bySku[sku].barcode && barcode)) bySku[sku] = { sku: sku, barcode: barcode, name: String(r.name||'').trim() };
     skuCount++;
   });
-  Object.keys(bins).forEach(function(loc){ window._inventoryData[loc] = bins[loc]; });
+  if(typeof loadLearnedPairs==='function') loadLearnedPairs().forEach(function(pair){ linkSkuCodes([pair.a, pair.b]); });
+  var carried = inventoryCarryTransfers(bins);
+  Object.keys(carried).forEach(function(loc){ bins[loc] = carried[loc]; });
+  window._inventoryData = bins;
+  window._skuCatalog = Object.keys(bySku).map(function(k){ return bySku[k]; });
   window._inventoryDirty = true;
+  inventorySaveAreas();
   inventorySync();
-  if(pairCount) skuAliasSync();
+  if(pairCount || window._skuCatalog.length) skuAliasSync();
   if(typeof renderLocations==='function') renderLocations();
   if(typeof rackHighlightInventory==='function') rackHighlightInventory();
-  locStatus('Inventory saved to this account — '+skuCount+' SKUs in '+Object.keys(bins).length+' bins.'+(pairCount?' '+pairCount+' SKU / FNSKU pairs linked for pack scan.':''), true);
+  locStatus('Inventory replaced for this account — '+skuCount+' SKUs in '+Object.keys(bins).length+' bins. '+dropped+' rows outside the keep areas, or with no available stock, were removed.', true);
 }
 
 function inventoryLoadCSV(text){
@@ -11548,19 +11586,12 @@ function inventoryLoadCSV(text){
       });
     }
 
-    if(loc) data[rackNormalise(loc)] = item;
+    if(loc && inventoryLocationKept(loc)) data[rackNormalise(loc)] = item;
   }
-  // Merge into existing inventory (returns, Receive Stock, and daily
-  // imports may have already built up real data) instead of wiping it out
-  // — and actually persist this, which the CSV import never did before,
-  // so it looked like it "didn't work" once the page was refreshed.
-  if(!window._inventoryData) window._inventoryData = {};
-  Object.keys(data).forEach(function(loc){
-    window._inventoryData[loc] = data[loc];
-  });
+  window._inventoryData = data;
   var count = Object.keys(data).length;
   window._inventoryDirty=true; inventorySync();
-  pm('✓ Inventory loaded — '+count+' locations merged in and saved. Click any spot to view contents.');
+  pm('✓ Inventory replaced — '+count+' locations kept. Older locations were removed.');
   rackHighlightInventory();
 }
 
@@ -11573,6 +11604,157 @@ function rackHighlightInventory(){
   });
 }
 
+function inventoryCarryTransfers(bins){
+  var previous = window._inventoryData || {};
+  var carried = {};
+  function present(sku){
+    var key = String(sku||'').toUpperCase();
+    return Object.keys(bins).some(function(loc){
+      return ((bins[loc]&&bins[loc].skus)||[]).some(function(s){ return String(s.sku||'').toUpperCase()===key; });
+    });
+  }
+  Object.keys(previous).forEach(function(loc){
+    var bin = previous[loc];
+    if(!bin || bin.source!=='transfer') return;
+    var left = (bin.skus||[]).filter(function(s){ return s && s.sku && !present(s.sku); });
+    if(left.length) carried[loc] = { skus: left, area: bin.area || 'Inbound', source: 'transfer' };
+  });
+  return carried;
+}
+function inventoryKnownSet(){
+  var set = {};
+  var inv = window._inventoryData || {};
+  Object.keys(inv).forEach(function(loc){
+    ((inv[loc]&&inv[loc].skus)||[]).forEach(function(s){
+      [s.sku, s.barcode].concat(s.aliases||[]).forEach(function(c){
+        if(c) set[String(c).toUpperCase()] = 1;
+      });
+    });
+  });
+  return set;
+}
+function inventoryAddMissing(records){
+  if(!window._inventoryData) window._inventoryData = {};
+  var known = inventoryKnownSet();
+  var loc = 'INBOUND';
+  if(!window._inventoryData[loc]) window._inventoryData[loc] = { skus: [], area: 'Inbound', source: 'transfer' };
+  var bin = window._inventoryData[loc];
+  bin.source = 'transfer';
+  var grouped = {};
+  (records||[]).forEach(function(r){
+    var codes = splitSkuCodes(r.sku);
+    var qty = parseFloat(r.qty);
+    if(!codes.length || !(qty>0)) return;
+    var key = codes.slice().sort().join('|');
+    if(!grouped[key]) grouped[key] = { codes: codes, qty: 0, name: String(r.name||'').trim() };
+    grouped[key].qty += qty;
+    if(!grouped[key].name && r.name) grouped[key].name = String(r.name).trim();
+  });
+  var added = 0, skipped = 0;
+  Object.keys(grouped).forEach(function(key){
+    var item = grouped[key];
+    var codes = item.codes;
+    if(codes.some(function(c){ return known[c]; })){
+      if(codes.length>1) linkSkuCodes(codes);
+      skipped++;
+      return;
+    }
+    var fn = codes.filter(function(c){ return /^(X00|B0)/.test(c); });
+    var seller = codes.filter(function(c){ return !/^(X00|B0)/.test(c); });
+    var sku = seller[0] || codes[0];
+    var barcode = (fn[0] && fn[0]!==sku) ? fn[0] : '';
+    codes.forEach(function(c){ known[c] = 1; });
+    if(codes.length>1) linkSkuCodes(codes);
+    bin.skus.push({
+      sku: sku,
+      name: item.name,
+      qty: Math.round(item.qty),
+      unit: 'PCS',
+      barcode: barcode,
+      aliases: codes.filter(function(c){ return c!==sku; })
+    });
+    if(!window._skuCatalog) window._skuCatalog = [];
+    if(!window._skuCatalog.some(function(p){ return String(p.sku||'').toUpperCase()===sku; })){
+      window._skuCatalog.push({ sku: sku, barcode: barcode, name: item.name });
+    }
+    added++;
+  });
+  window._inventoryDirty = true;
+  inventorySync();
+  if(window._skuCatalog && window._skuCatalog.length) skuAliasSync();
+  if(typeof renderLocations==='function') renderLocations();
+  locStatus('Added '+added+' new SKU'+(added===1?'':'s')+' to INBOUND. '+skipped+' were already in this account and were left as they are.', true);
+}
+function inventoryClampSheet(sheet){
+  if(!sheet || typeof XLSX==='undefined') return sheet;
+  var maxR = 0, maxC = 0, any = false;
+  Object.keys(sheet).forEach(function(k){
+    if(k.charAt(0)==='!') return;
+    var cell;
+    try { cell = XLSX.utils.decode_cell(k); } catch(e){ return; }
+    any = true;
+    if(cell.r > maxR) maxR = cell.r;
+    if(cell.c > maxC) maxC = cell.c;
+  });
+  if(!any) return sheet;
+  sheet['!ref'] = XLSX.utils.encode_range({s:{r:0,c:0}, e:{r:Math.min(maxR, 5000), c:Math.min(maxC, 40)}});
+  return sheet;
+}
+function inventorySheetLooksLikeQtyList(headers){
+  var g = inventoryGuessMap(headers||[]);
+  return g.sku>=0 && !(g.location>=0) && g.qty>=0;
+}
+function inventoryNamesFromMatrix(matrix){
+  var names = {};
+  var at = inventoryFindHeaderRow(matrix||[]);
+  var headers = (matrix||[])[at] || [];
+  var g = inventoryGuessMap(headers);
+  if(!(g.sku>=0) || !(g.name>=0)) return names;
+  ((matrix||[]).slice(at+1)).forEach(function(cols){
+    var sku = String((cols&&cols[g.sku])||'').trim().toUpperCase();
+    var name = String((cols&&cols[g.name])||'').trim();
+    if(sku && name && !names[sku]) names[sku] = name;
+  });
+  return names;
+}
+function inventoryImportWorkbook(wb){
+  var located = null;
+  var qtyList = null;
+  var names = {};
+  (wb.SheetNames||[]).forEach(function(name){
+    var matrix = XLSX.utils.sheet_to_json(inventoryClampSheet(wb.Sheets[name]), {header:1, raw:false, defval:''});
+    if(!matrix || !matrix.length) return;
+    var found = inventoryNamesFromMatrix(matrix);
+    Object.keys(found).forEach(function(sku){ if(!names[sku]) names[sku] = found[sku]; });
+    var at = inventoryFindHeaderRow(matrix);
+    var headers = matrix[at] || [];
+    var rows = matrix.slice(at+1);
+    var g = inventoryGuessMap(headers);
+    if(g.sku>=0 && g.location>=0){
+      if(!located) located = matrix;
+    } else if(inventorySheetLooksLikeQtyList(headers)){
+      var width = (headers||[]).filter(function(h){ return String(h||'').trim(); }).length;
+      if(!qtyList || width < qtyList.width) qtyList = { headers: headers, rows: rows, guess: g, width: width };
+    }
+  });
+  if(located) inventoryImportMatrix(located);
+  if(!qtyList){
+    if(!located){
+      var first = XLSX.utils.sheet_to_json(inventoryClampSheet(wb.Sheets[wb.SheetNames[0]]), {header:1, raw:false, defval:''});
+      if(!first.length){ pm('✗ Empty inventory sheet.'); return; }
+      inventoryImportMatrix(first);
+    }
+    return;
+  }
+  var g = qtyList.guess;
+  var records = qtyList.rows.map(function(cols){
+    var sku = String((cols&&cols[g.sku])||'').trim();
+    var name = (g.name>=0 && cols) ? String(cols[g.name]||'').trim() : '';
+    if(!name) name = names[sku.toUpperCase()] || '';
+    return { sku: sku, qty: cols ? cols[g.qty] : '', name: name };
+  }).filter(function(r){ return r.sku; });
+  inventoryAddMissing(records);
+}
 function inventoryTriggerUpload(){
   var inp = document.createElement('input');
   inp.type='file';
@@ -11586,10 +11768,8 @@ function inventoryTriggerUpload(){
         reader.onload=function(ev){
           try{
             var wb=XLSX.read(ev.target.result,{type:'array'});
-            var sheet=wb.Sheets[wb.SheetNames[0]];
-            var matrix=XLSX.utils.sheet_to_json(sheet,{header:1,raw:false,defval:''});
-            if(!matrix.length){ pm('✗ Empty inventory sheet.'); return; }
-            inventoryImportMatrix(matrix);
+            if(!wb.SheetNames || !wb.SheetNames.length){ pm('✗ Empty inventory sheet.'); return; }
+            inventoryImportWorkbook(wb);
           }catch(err){ locStatus(err.message || 'Could not read that sheet.', false); }
         };
         reader.readAsArrayBuffer(file);
