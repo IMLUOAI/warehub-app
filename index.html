@@ -1202,7 +1202,6 @@ body.station-mode #pack-left{font-size:120px;}
     <div id="debug-box" class="card" style="display:block;max-width:800px;">
       <div style="display:flex;align-items:center;justify-content:space-between;">
         <div class="lbl">DEBUG LOG</div>
-        <button class="btn" id="demo-btn" style="font-size:8px;opacity:0.5;border-color:#444;color:#555;padding:2px 8px;" onclick="loadDemo()">▶ DEMO</button>
       </div>
       <pre id="debug-log" style="font-size:10px;color:var(--am);white-space:pre-wrap;max-height:220px;overflow-y:auto;line-height:1.5;"></pre>
     </div>
@@ -4686,35 +4685,6 @@ function initOrders(parsed){
     });
   }
   rememberBatchAliases(orders);
-}
-
-function loadDemo(){
-  getAC();
-
-  if(!packers.length){
-    packers=[
-      {id:'PKR-001',name:'Alex',color:PCOLORS[0],online:false,loginTime:null,ordersCompleted:0,dailyOrdersDate:'',dailyOrdersCompleted:0,skusScanned:0,orderTimes:[],totalPackTime:0,shiftSessions:[]},
-      {id:'PKR-002',name:'Sam', color:PCOLORS[1],online:false,loginTime:null,ordersCompleted:0,dailyOrdersDate:'',dailyOrdersCompleted:0,skusScanned:0,orderTimes:[],totalPackTime:0,shiftSessions:[]}
-    ];
-  }
-  var o=[
-    {tracking:'GFUS01039037326016',carrier:'GOFO',hub:'CLE01',dest:'Goma Rai · Cuyahoga Falls OH 44221',
-     weight:'3.52 oz',ref:'GU2603073091349508',shelf:'LP-1-2',
-     skus:[{sku:'LJT-02',qty:1,scanned:0}],status:'pending',completedAt:null,
-     assignedTo:'PKR-001',packedBy:null,orderStartTime:null,orderEndTime:null},
-    {tracking:'GFUS01039037329987',carrier:'GOFO',hub:'MCO01',dest:'Guerline Telisma · Orlando FL 32808',
-     weight:'1.764 lb',ref:'GU2603062214936582',shelf:'B-1-18',
-     skus:[{sku:'X004P74LY1',qty:1,scanned:0}],status:'pending',completedAt:null,
-     assignedTo:'PKR-001',packedBy:null,orderStartTime:null,orderEndTime:null},
-    {tracking:'GFUS01039037332225',carrier:'GOFO',hub:'IAH01',dest:'Kelli Davis · Willis TX 77318',
-     weight:'7.056 oz',ref:'GU2603072356184066',shelf:'A-1-18',
-     skus:[{sku:'BO001-S',qty:2,scanned:0}],status:'pending',completedAt:null,
-     assignedTo:'PKR-002',packedBy:null,orderStartTime:null,orderEndTime:null}
-  ];
-  initOrders(o);
-  renderManagerPanel(); renderPackerPanel(); renderAssignPanel();
-  pm(ui('✓ Demo loaded. Go to Packers tab, then Pack Station.','✓ 演示数据已载入。请打开打包员，再进入打包站。'));
-  setTimeout(function(){gv('manager');},600);
 }
 
 function addManager(){
