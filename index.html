@@ -2840,6 +2840,23 @@ function ups1ZOk(trk){
   return ((10-(sum%10))%10) === parseInt(trk.charAt(17),10);
 }
 
+function upsPairFromText(raw){
+  var compact = String(raw||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  var digits = String(raw||'').replace(/\D/g,'');
+  var valid = '', raw1z = '';
+  var re = /1Z[A-Z0-9]{16}/g, m;
+  while((m = re.exec(compact))){
+    if(!raw1z) raw1z = m[0];
+    if(ups1ZOk(m[0])) valid = m[0];
+  }
+  var usps = '';
+  var ur = /9[2-5]\d{20,26}/g;
+  while((m = ur.exec(digits))){
+    if(m[0].length >= usps.length) usps = m[0];
+  }
+  return { ups: valid, upsRaw: raw1z, usps: usps };
+}
+
 function groundSaverCodes(words, rows, rowKeys){
   // GROUND_SAVER_CHECK — only a 1Z that passes the UPS check digit, taken from a text row.
   function rowCompact(list){
@@ -2875,8 +2892,9 @@ function groundSaverCodes(words, rows, rowKeys){
   var usps = null;
   var best = '';
   for(var rk=0; rk<rowKeys.length; rk++){
-    var d = rowDigits(rows[rowKeys[rk]]);
-    if(/^92\d{20,28}$/.test(d) && d.length > best.length) best = d;
+    var blob = rowDigits(rows[rowKeys[rk]]) + rowDigits(rows[rowKeys[rk+1]] || []);
+    var pair = upsPairFromText(blob);
+    if(pair.usps && pair.usps.length > best.length) best = pair.usps;
   }
   if(best) usps = best;
   return { ups: ups, usps: usps };
@@ -4595,8 +4613,11 @@ function extractOrder(words, pageH, pageW){
   var gs = groundSaverCodes(words, gsRows, Object.keys(gsRows).map(Number));
   if(gs.ups) addAlias(gs.ups);
   if(gs.usps) addAlias(gs.usps);
-  if(gs.ups && (gs.usps || /GROUNDSAVER|PARCELSELECT|USPSTRACKING/i.test(pageCompact))){
-    tracking = gs.ups;
+  var upsPair = upsPairFromText(words.map(function(w){ return w.text; }).join(' '));
+  if(upsPair.ups) addAlias(upsPair.ups);
+  else if(upsPair.upsRaw) addAlias(upsPair.upsRaw);
+  if((gs.ups || upsPair.ups) && (gs.usps || /GROUNDSAVER|PARCELSELECT|USPSTRACKING|SUREPOST|MAILINNOVATIONS/i.test(pageCompact))){
+    tracking = gs.ups || upsPair.ups;
     carrier = 'UPS';
   }
   var uspsNums = pageCompact.match(/9\d{19,25}/g) || [];
@@ -6683,6 +6704,8 @@ function doScan(raw){
     var scanCands = whExtractTrackingCandidates(scanned);
     scanIsTracking = !!(scanCands && scanCands.length);
   }
+  var upsScan = upsPairFromText(scanned);
+  if(upsScan.ups || upsScan.usps || upsScan.upsRaw) scanIsTracking = true;
   if(!scanIsTracking){
     bpErr(); flash('err');
     setErr('That was a routing code — scan the barcode under the tracking number.');
@@ -6705,6 +6728,11 @@ function doScan(raw){
   function last12(s){
     var d = String(s || '').replace(/[^0-9]/g,'');
     return d.length >= 12 ? d.slice(-12) : d;
+  }
+  function uspsPic(v){
+    var d = String(v||'').replace(/\D/g,'');
+    var m = d.match(/9[2-5]\d{20,26}/);
+    return m ? m[0] : '';
   }
 
   // GS1-128 extraction
@@ -6753,9 +6781,13 @@ function doScan(raw){
   function pushScan(v){
     var n = norm(v);
     if(n && n.length>=8 && !triedCand[n]){ triedCand[n]=1; scanSequence.push(n); }
+    var pic = uspsPic(v);
+    if(pic && !triedCand[pic]){ triedCand[pic]=1; scanSequence.push(pic); }
     var bare = fedexTrackingDigits(String(v||'').replace(/\D/g,''));
     if(bare && !triedCand[bare]){ triedCand[bare]=1; scanSequence.push(bare); }
   }
+  pushScan(upsScan.ups || upsScan.upsRaw);
+  pushScan(upsScan.usps);
   pushScan(scanned);
   pushScan(scannedExtracted);
   whExtractTrackingCandidates(scanned).forEach(function(c){ pushScan(c.tracking); });
@@ -6776,6 +6808,8 @@ function doScan(raw){
         if(l12 && l12.length === 12 && storedNorms.indexOf(l12) < 0) storedNorms.push(l12);
         var bareStored = fedexTrackingDigits(String(v).replace(/\D/g,''));
         if(bareStored && storedNorms.indexOf(bareStored)<0) storedNorms.push(bareStored);
+        var picStored = uspsPic(v);
+        if(picStored && storedNorms.indexOf(picStored)<0) storedNorms.push(picStored);
       }
       addStored(orders[i].tracking);
       (orders[i].trackAliases||[]).forEach(addStored);
