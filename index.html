@@ -1101,9 +1101,10 @@ body.station-mode #pack-left{font-size:120px;}
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn" onclick="exportPackProof()">Pack proof</button>
         <button type="button" class="btn" style="border-color:var(--am);color:var(--am);" onclick="markOpenExceptionsOutOfStock()">Unfinished to out of stock</button>
-        <button type="button" class="btn" onclick="refreshExceptions()">Refresh</button>
+        <button type="button" class="btn" id="exceptions-refresh" onclick="refreshExceptions()">Refresh</button>
       </div>
     </div>
+    <div id="exceptions-refresh-note" style="font-size:12px;color:var(--td);min-height:16px;"></div>
     <div id="exceptions-body" style="display:flex;flex-direction:column;gap:16px;"></div>
     <div style="border:1px solid var(--bdr);border-radius:10px;padding:12px;background:var(--sur);">
       <div class="lbl" style="margin:0;">FIND A PACKED LABEL</div>
@@ -16255,7 +16256,11 @@ function aiDoActions(actions){
     };
   }
   window.apiLoadOrders = async function(force){
-    if(!apiReady()) return;
+    window._ordersRefreshError = '';
+    if(!apiReady()){
+      window._ordersRefreshError = 'Sign in, then refresh.';
+      return;
+    }
     var now = Date.now();
     if(!force && window._ordersFetchedAt && (now - window._ordersFetchedAt) < 120000 && window._accountTodayOrders){
       refreshAfterPack();
@@ -16269,7 +16274,10 @@ function aiDoActions(actions){
     results.forEach(function(result){
       if(result && result.orders) mapped = mapped.concat(result.orders.map(accountOrderFromApi));
     });
-    if(!mapped.length && !(results[0] && results[0].orders)) return;
+    if(!mapped.length && !(results[0] && results[0].orders)){
+      window._ordersRefreshError = 'Could not load the account list.';
+      return;
+    }
     window._ordersFetchedAt = Date.now();
     var today = todayISO();
     var yesterday = days[1];
@@ -17001,6 +17009,17 @@ function exceptionCarrier(value){
   }
   return c;
 }
+function resolvedExceptionCarrier(o){
+  var named = String(o && o.carrier || '').trim();
+  if(named && named !== 'Unknown' && named !== 'Label') return named;
+  return exceptionCarrier(o && o.tracking);
+}
+function isRealExceptionOrder(o){
+  var tracking = exceptionTrackText(o && o.tracking || '').replace(/[^A-Za-z0-9]/g,'');
+  if(tracking.length < 8) return false;
+  var car = resolvedExceptionCarrier(o);
+  return !!(car && car !== 'Unknown');
+}
 function exceptionTrackText(tracking){
   return String(tracking||'').replace(/^FEDEX-/i,'');
 }
@@ -17034,15 +17053,19 @@ function renderExceptions(){
   }
   var openSource = (window._accountTodayOrders && window._accountTodayOrders.length) ? window._accountTodayOrders : (orders||[]);
   openSource.forEach(function(o){
-    if(!isOpenWork(o)) return;
-    bucket(o.carrier || exceptionCarrier(o.tracking)).open.push(o);
+    if(!isOpenWork(o) || !isRealExceptionOrder(o)) return;
+    bucket(resolvedExceptionCarrier(o)).open.push(o);
   });
   (window._skippedPages||[]).forEach(function(p){
     var blob = (p.tokens||[]).join(' ');
-    bucket(exceptionCarrier(blob)).unread.push(p);
+    var car = exceptionCarrier(p.tracking || blob);
+    if(!car || car === 'Unknown') return;
+    bucket(car).unread.push(p);
   });
   (window._scanMisses||[]).forEach(function(m){
-    bucket(m.carrier || exceptionCarrier(m.raw)).missed.push(m);
+    var car = (m.carrier && m.carrier !== 'Unknown') ? m.carrier : exceptionCarrier(m.raw);
+    if(!car || car === 'Unknown') return;
+    bucket(car).missed.push(m);
   });
   var names = Object.keys(groups).sort();
   if(!names.length){
@@ -17353,11 +17376,21 @@ async function markOpenExceptionsOutOfStock(){
   if(failed) alert(failed+' label'+(failed===1?'':'s')+' could not be logged.');
 }
 function refreshExceptions(){
-  var reload = (window.apiLoadOrders ? window.apiLoadOrders(true) : Promise.resolve());
-  Promise.resolve(reload).then(function(){
-    renderExceptions();
-    renderPackRemaining();
-  });
+  var btn = document.getElementById('exceptions-refresh');
+  var note = document.getElementById('exceptions-refresh-note');
+  if(btn){ btn.disabled = true; btn.textContent = 'Refreshing…'; }
+  if(note) note.textContent = '';
+  var finish = function(){
+    try { renderExceptions(); } catch(e){}
+    try { renderPackRemaining(); } catch(e){}
+    if(btn){ btn.disabled = false; btn.textContent = 'Refresh'; }
+    if(note){
+      note.style.color = window._ordersRefreshError ? '#fb7185' : 'var(--td)';
+      note.textContent = window._ordersRefreshError || ('Updated '+new Date().toLocaleTimeString());
+    }
+  };
+  var job = (typeof window.apiLoadOrders==='function') ? window.apiLoadOrders(true) : Promise.resolve();
+  Promise.resolve(job).then(finish, finish);
 }
 function exportPackHandoff(){
   var header = ['tracking','carrier','sku','qty','shelf','status','completedAt','lastScanRaw'];
