@@ -2846,6 +2846,42 @@ function ups1ZOk(trk){
   return ((10-(sum%10))%10) === parseInt(trk.charAt(17),10);
 }
 
+function normalizeTracking(s){
+  return String(s||'').toUpperCase().replace(/[^0-9A-Z]/g,'');
+}
+// UPS_ALIAS_MATCH — a Ground Saver label has two real barcodes. Keep both.
+// Never derive one from the other, and never match a shorter prefix.
+function extractTrackingCandidates(rawText){
+  var text = normalizeTracking(rawText);
+  var found = {};
+  function add(v){
+    v = normalizeTracking(v);
+    if(!v || found[v]) return;
+    found[v] = 1;
+  }
+  var z, m;
+  var reZ = /1Z[0-9A-Z]{16}/g;
+  while((m = reZ.exec(text))) add(m[0]);
+  function addBounded(re){
+    re.lastIndex = 0;
+    while((m = re.exec(text))) add(m[1]);
+  }
+  addBounded(/(?:^|[^0-9])(9[2345]\d{24})(?!\d)/g);
+  addBounded(/(?:^|[^0-9])(9[2345]\d{20})(?!\d)/g);
+  addBounded(/(?:^|[^0-9])(9[2345]\d{18})(?!\d)/g);
+  var re420 = /420\d{5}(9[2345]\d{18,24})/g;
+  while((m = re420.exec(text))){
+    if(m[1].length===20 || m[1].length===22 || m[1].length===26) add(m[1]);
+  }
+  var re420z = /420\d{9}(9[2345]\d{18,24})/g;
+  while((m = re420z.exec(text))){
+    if(m[1].length===20 || m[1].length===22 || m[1].length===26) add(m[1]);
+  }
+  return Object.keys(found);
+}
+function isUspsPic(v){
+  return /^9[2345]\d{18}$/.test(v) || /^9[2345]\d{20}$/.test(v) || /^9[2345]\d{24}$/.test(v);
+}
 function upsPairFromText(raw){
   var compact = String(raw||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
   var digits = String(raw||'').replace(/\D/g,'');
@@ -3450,6 +3486,22 @@ async function renderThumbnailsFromPdf(pdfAb, metaOrders){
       var m = metaOrders[i];
       if(m.pageIndex == null) continue;
       var page   = await pdf.getPage(m.pageIndex);
+      try {
+        var tc = await page.getTextContent();
+        var raw = (tc.items||[]).map(function(it){ return it.str||''; }).join(' ');
+        var cands = extractTrackingCandidates(raw);
+        var live = orders.find(function(o){ return o.tracking===m.tracking; });
+        if(live && cands.length){
+          var owned = cands.indexOf(normalizeTracking(live.tracking))>=0
+            || (live.trackAliases||[]).some(function(a){ return cands.indexOf(normalizeTracking(a))>=0; });
+          if(owned){
+            if(!live.trackAliases) live.trackAliases = [];
+            cands.forEach(function(c){
+              if(c!==normalizeTracking(live.tracking) && live.trackAliases.indexOf(c)<0) live.trackAliases.push(c);
+            });
+          }
+        }
+      } catch(e){}
       var vp     = page.getViewport({scale: IMG_SCALE});
       var canvas = document.createElement('canvas');
       canvas.width = vp.width; canvas.height = vp.height;
@@ -3463,10 +3515,9 @@ async function renderThumbnailsFromPdf(pdfAb, metaOrders){
       if((i+1) % 10 === 0){ renderQueue(); renderAssignPanel(); await new Promise(function(r){ setTimeout(r, 0); }); }
     }
   } finally {
-    // Always destroy the pdf.js document — failure to do so leaves all decoded
-    // page bitmaps alive in the worker indefinitely, causing multi-GB memory leaks.
     try{ pdf.destroy(); }catch(e){}
   }
+  rememberBatchAliases(orders);
   renderQueue(); renderAssignPanel();
   pm('✓ Thumbnails ready — '+metaOrders.length+' label(s) loaded.');
 }
@@ -4600,43 +4651,25 @@ function extractOrder(words, pageH, pageW){
   // the USPS print stack. If the page is a UPS label, force UPS and keep
   // both numbers as scan aliases.
   var pageCompact = words.map(function(w){return w.text.replace(/[^A-Z0-9]/gi,'');}).join('');
-  var zMatch = pageCompact.match(/1Z[A-Z0-9]{16}/i);
   var trackAliases = [];
   function addAlias(v){
-    if(!v) return;
-    v = String(v).toUpperCase().replace(/\s+/g,'');
-    if(v.length<8) return;
+    v = normalizeTracking(v);
+    if(!v || v.length<8) return;
     if(trackAliases.indexOf(v)<0) trackAliases.push(v);
   }
   addAlias(tracking);
-  if(zMatch) addAlias(zMatch[0]);
-  var gsRows = {};
-  words.forEach(function(w){
-    var rk = Math.round((w.top||0)/4)*4;
-    if(!gsRows[rk]) gsRows[rk] = [];
-    gsRows[rk].push(w);
-  });
-  var gs = groundSaverCodes(words, gsRows, Object.keys(gsRows).map(Number));
-  if(gs.ups) addAlias(gs.ups);
-  if(gs.usps) addAlias(gs.usps);
-  var upsPair = upsPairFromText(words.map(function(w){ return w.text; }).join(' '));
-  if(upsPair.ups) addAlias(upsPair.ups);
-  else if(upsPair.upsRaw) addAlias(upsPair.upsRaw);
-  if((gs.ups || upsPair.ups) && (gs.usps || /GROUNDSAVER|PARCELSELECT|USPSTRACKING|SUREPOST|MAILINNOVATIONS/i.test(pageCompact))){
-    tracking = gs.ups || upsPair.ups;
+  extractTrackingCandidates(words.map(function(w){ return w.text; }).join(' ')).forEach(addAlias);
+  extractTrackingCandidates(pageCompact).forEach(addAlias);
+  var ones = trackAliases.filter(function(v){ return /^1Z[A-Z0-9]{16}$/.test(v) && ups1ZOk(v); });
+  if(ones[0] && (trackAliases.some(isUspsPic) || /GROUNDSAVER|PARCELSELECT|USPSTRACKING|SUREPOST|MAILINNOVATIONS/i.test(pageCompact))){
+    tracking = ones[0];
     carrier = 'UPS';
+    addAlias(tracking);
   }
-  var uspsNums = pageCompact.match(/9\d{19,25}/g) || [];
-  uspsNums.forEach(addAlias);
-  // FedEx linear barcode is usually 34 digits. Ground GSN keeps the unique
-  // tracking in the last 12; Express 34 keeps a 12-digit serial ending two
-  // digits before the end (zip + serial + check). Store every window so a
-  // scan-gun payload can hit the printed TRK# even when it is not last-12.
-  var digitRuns = pageCompact.match(/\d{12,40}/g) || [];
-  digitRuns.forEach(function(d){
-    addAlias(d);
-    fedexBarcodeWindows(d).forEach(addAlias);
-  });
+  if(carrier==='FedEx' || /FEDEX|TRK#/i.test(pageCompact)){
+    var digitRuns = pageCompact.match(/\d{12,40}/g) || [];
+    digitRuns.forEach(function(d){ fedexBarcodeWindows(d).forEach(addAlias); });
+  }
 
   return{tracking:tracking, carrier:carrier, hub:hubW?hubW.text:'',
     dest:dest, recipient:recipient, city:city, weight:weight, ref:ref, shelf:shelf,
@@ -4665,13 +4698,45 @@ function rememberBatchAliases(list){
     var key = String(o.tracking).toUpperCase();
     var have = map[key] || [];
     [o.tracking].concat(o.trackAliases||[]).forEach(function(v){
-      v = String(v||'').toUpperCase().replace(/\s+/g,'');
+      v = normalizeTracking(v);
       if(v.length>=8 && have.indexOf(v)<0) have.push(v);
     });
-    map[key] = have.slice(-8);
+    var keep = have.filter(function(v){ return v===key || /^1Z[A-Z0-9]{16}$/.test(v) || isUspsPic(v); });
+    have.forEach(function(v){ if(keep.indexOf(v)<0 && keep.length<24) keep.push(v); });
+    map[key] = keep;
   });
   try { localStorage.setItem(aliasStoreKey(), JSON.stringify(map)); } catch(e){}
   if(typeof window.apiSaveSettings==='function') window.apiSaveSettings({ track_aliases: map }).catch(function(){});
+}
+function noteAliasMiss(raw){
+  var codes = extractTrackingCandidates(raw).filter(function(c){
+    return /^1Z[A-Z0-9]{16}$/.test(c) || isUspsPic(c);
+  });
+  if(!codes.length) return;
+  var now = Date.now();
+  window._aliasLearn = (window._aliasLearn||[]).filter(function(row){ return now-row.at < 90000; });
+  window._aliasLearn.push({ at: now, codes: codes });
+  if(window._aliasLearn.length>3) window._aliasLearn = window._aliasLearn.slice(-3);
+}
+function learnAliasOnto(order){
+  if(!order) return;
+  var now = Date.now();
+  var rows = (window._aliasLearn||[]).filter(function(row){ return now-row.at < 90000; });
+  window._aliasLearn = [];
+  if(!rows.length) return;
+  if(!order.trackAliases) order.trackAliases = [];
+  var added = false;
+  rows.forEach(function(row){
+    row.codes.forEach(function(c){
+      if(c===normalizeTracking(order.tracking) || order.trackAliases.indexOf(c)>=0) return;
+      order.trackAliases.push(c);
+      added = true;
+    });
+  });
+  if(added){
+    rememberBatchAliases([order]);
+    dbg('SCAN-LEARNED alias on '+order.tracking+': '+order.trackAliases.join(','));
+  }
 }
 function initOrders(parsed){
   var today = todayISO();
@@ -6794,6 +6859,8 @@ function doScan(raw){
   }
   pushScan(upsScan.ups || upsScan.upsRaw);
   pushScan(upsScan.usps);
+  extractTrackingCandidates(scanned).forEach(pushScan);
+  extractTrackingCandidates(scannedExtracted).forEach(pushScan);
   pushScan(scanned);
   pushScan(scannedExtracted);
   whExtractTrackingCandidates(scanned).forEach(function(c){ pushScan(c.tracking); });
@@ -6820,9 +6887,7 @@ function doScan(raw){
       addStored(orders[i].tracking);
       (orders[i].trackAliases||[]).forEach(addStored);
       aliasesFor(orders[i].tracking).forEach(addStored);
-      if(storedNorms.indexOf(cand)<0 && !storedNorms.some(function(s){
-        return /^\d{22,34}$/.test(s) && /^\d{22,34}$/.test(cand) && (s.indexOf(cand)>=0 || cand.indexOf(s)>=0);
-      })) continue;
+      if(storedNorms.indexOf(cand)<0) continue;
       if(!hit) hit = orders[i];
       else if(hit !== orders[i]){ hit = 'AMBIGUOUS'; break; }
     }
@@ -6844,9 +6909,9 @@ function doScan(raw){
       return;
     }
     bpErr(); flash('err');
-    var stored = orders.map(function(o){return norm(o.tracking).slice(0,12);}).join(' ');
-    setErr('✗ "'+scanned+'" not found. Stored starts: '+stored+'  ·  Click 💬 to report this scan');
-    setFb(ui('✗ NOT FOUND','✗ 没有找到这张面单'),'var(--rd)');
+    var shown = scanned;
+    setErr('Not in this batch: '+shown);
+    setFb(ui('Not in this batch: '+shown,'本批没有: '+shown),'var(--rd)');
     // Remember the last failed scan so the Feedback form can pre-fill it
     window._scanMisses = window._scanMisses || [];
     window._scanMisses.push({
@@ -6858,8 +6923,9 @@ function doScan(raw){
     window._lastFailedScan = {
       scanned: scanned,
       candidates: scanCandidateNorms.slice(0, 8),
-      storedSample: stored
+      storedSample: shown
     };
+    noteAliasMiss(scanned);
     // Full detail to the debug log — retrievable via the same "COPY DEBUG
     // LOG" workflow already used for import diagnostics, since getting
     // the exact scanned string any other way has been difficult.
@@ -6897,6 +6963,7 @@ function doScan(raw){
 
   // Every label waits for the item. One SKU is one scan, or one scan per piece.
   // Two different SKUs each need their own scan. A linked FNSKU is the same item.
+  learnAliasOnto(order);
   beginItemVerify(order);
   return;
 }
