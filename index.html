@@ -2284,7 +2284,13 @@ function applyPackedToday(list){
     var mark = packMarkFor(o.tracking, map);
     if(!mark) return;
     if(mark==='oos'){ o.status='oos'; o.outOfStock=true; }
-    else if(o.status!=='oos'){ o.status='done'; if(!o.completedAt) o.completedAt='saved'; }
+    else if(o.status!=='oos'){
+      o.status='done';
+      if(/^\d{4}-\d{2}-\d{2}T/.test(String(mark))){
+        if(!o.packedAt) o.packedAt = mark;
+        if(!o.completedAt || o.completedAt==='saved') o.completedAt = mark;
+      } else if(!o.completedAt) o.completedAt = 'saved';
+    }
   });
 }
 function todaysImportedOrders(){
@@ -2897,14 +2903,53 @@ function upsMatchKey(raw){
   if(!core) return '';
   return core.slice(0, 2) + core.slice(2, 8).replace(/O/g, '0') + core.slice(8);
 }
+function upsAccountVariants(core){
+  if(!/^1Z[0-9A-Z]{16}$/.test(core)) return [];
+  var account = core.slice(2, 8).split('');
+  var idxs = [];
+  for(var i=0;i<account.length;i++) if(account[i]==='O' || account[i]==='0') idxs.push(i);
+  var out = [core];
+  var combos = 1 << Math.min(idxs.length, 6);
+  for(var mask=1; mask<combos; mask++){
+    var chars = account.slice();
+    for(var b=0; b<idxs.length && b<6; b++){
+      if(mask & (1<<b)) chars[idxs[b]] = chars[idxs[b]]==='O' ? '0' : 'O';
+    }
+    var v = core.slice(0, 2) + chars.join('') + core.slice(8);
+    if(out.indexOf(v)<0) out.push(v);
+  }
+  return out;
+}
+function preferredUpsStored(raw){
+  var text = storedTrackingValue(raw);
+  var core = upsCore(raw);
+  if(!core) return text || String(raw||'').trim();
+  var page = String(text||'').toUpperCase().match(/_P\d+$/);
+  var good = upsAccountVariants(core).filter(ups1ZOk);
+  var chosen = good.length===1 ? good[0] : core;
+  return chosen + (page ? page[0] : '');
+}
+function retargetPackedMark(oldTracking, newTracking){
+  if(!oldTracking || !newTracking || oldTracking===newTracking) return;
+  try {
+    var map = JSON.parse(localStorage.getItem(packedTodayKey()) || '{}');
+    var mark = map[oldTracking] || map[normalizeTracking(oldTracking)] || '';
+    if(!mark || map[newTracking]) return;
+    map[newTracking] = mark;
+    localStorage.setItem(packedTodayKey(), JSON.stringify(map));
+  } catch(e){}
+}
 function canonicalizeOrder(o){
   if(!o || !o.tracking) return o;
   var raw = String(o.tracking);
-  var stored = storedTrackingValue(raw);
+  var stored = preferredUpsStored(raw);
   if(stored && stored !== raw){
     if(!o.trackAliases) o.trackAliases = [];
-    var n = normalizeTracking(raw);
-    if(n && o.trackAliases.indexOf(n) < 0) o.trackAliases.push(n);
+    [normalizeTracking(raw), upsCore(raw)].forEach(function(n){
+      if(n && n !== stored && o.trackAliases.indexOf(n)<0) o.trackAliases.push(n);
+    });
+    retargetPackedMark(raw, stored);
+    o._trackingRewritten = raw;
     o.tracking = stored;
   }
   return o;
@@ -4864,9 +4909,10 @@ function extractOrder(words, pageH, pageW){
     var digitRuns = pageCompact.match(/\d{12,40}/g) || [];
     digitRuns.forEach(function(d){ fedexBarcodeWindows(d).forEach(addAlias); });
   }
-  var storedTrack = storedTrackingValue(tracking);
+  var storedTrack = preferredUpsStored(tracking);
   if(storedTrack && storedTrack !== tracking){
     addAlias(tracking);
+    addAlias(upsCore(tracking));
     tracking = storedTrack;
   }
 
@@ -4947,6 +4993,17 @@ function initOrders(parsed){
     canonicalizeOrder(o);
   });
   orders=parsed; ai=0;
+  if((orders||[]).some(function(o){ return o && o._trackingRewritten; })){
+    rememberBatchAliases(orders);
+    try {
+      if(typeof idbPut==='function'){
+        idbPut('orders', orders.map(function(o){
+          var m = {}; for(var k in o){ if(k!=='pageImg' && k!=='_trackingRewritten') m[k]=o[k]; }
+          return m;
+        })).catch(function(){});
+      }
+    } catch(e){}
+  }
   window._importMath = { file: (parsed||[]).length, inserted: 0, skipped: 0 };
   // Fallback date for labels with no readable date of their own (GOFO, USPS,
   // Yanwen today) — align them with the date actually found on MOST OTHER
@@ -7250,8 +7307,7 @@ function completeOrder(order, scannedTracking){
   order.scanAudit = order.scanAudit || [];
   if(scannedTracking) order.scanAudit.push({at:order.packedAt, raw:String(scannedTracking)});
   order.orderEndTime=now;
-  if(typeof idbPatchOrder==='function') idbPatchOrder(order.tracking, { status:'done', completedAt: order.completedAt });
-  rememberPackedToday(order.tracking, 'done');
+  rememberPackedToday(order.tracking, order.packedAt || 'done');
 
   // Determine which packer to credit:
   // 1. The packer the order is assigned to (if they are currently clocked in)
@@ -7265,7 +7321,9 @@ function completeOrder(order, scannedTracking){
   if(!creditPacker) creditPacker = packers.find(function(p){ return p.online; }) || null;
 
   if(!order.packedBy) order.packedBy = creditPacker ? creditPacker.id : null;
+  if(creditPacker && creditPacker.name) order.packedByName = creditPacker.name;
   if(!order.assignedTo && creditPacker) order.assignedTo = creditPacker.id;
+  if(typeof idbPatchOrder==='function') idbPatchOrder(order.tracking, { status:'done', completedAt: order.packedAt, packedBy: order.packedBy || null });
 
   if(creditPacker){
     // Use per-packer last-complete time so multiple packers don't mix up timing
@@ -15805,8 +15863,15 @@ window._appInitFn = async function(){try{
         if(!local || local.status===apiOrder.status) return;
         local.status = apiOrder.status;
         local.packedBy = apiOrder.packed_by || local.packedBy;
-        local.completedAt = apiOrder.completed_at || local.completedAt;
-        rememberPackedToday(local.tracking, apiOrder.status);
+        if(local.packedBy && !apiOrder.packed_by && local.apiId && window.warehubApi){
+          window.warehubApi('PATCH', '/api/orders/'+encodeURIComponent(local.apiId), { packed_by: local.packedBy }).catch(function(){});
+        }
+        if(apiOrder.completed_at && /^\d{4}-\d{2}-\d{2}T/.test(String(apiOrder.completed_at))){
+          local.packedAt = local.packedAt || apiOrder.completed_at;
+          local.completedAt = apiOrder.completed_at;
+        } else if(!local.completedAt) local.completedAt = apiOrder.completed_at || local.completedAt;
+        var stamp = /^\d{4}-\d{2}-\d{2}T/.test(String(local.packedAt||'')) ? local.packedAt : apiOrder.status;
+        rememberPackedToday(local.tracking, stamp);
         changed = true;
         if(activeOrder && activeOrder.tracking===local.tracking){
           activeOrder = null;
@@ -16705,7 +16770,12 @@ function aiDoActions(actions){
       var fresh = await apiCall('GET', '/api/orders?day='+encodeURIComponent(todayISO()));
       if(fresh && fresh.orders){
         fresh.orders.forEach(function(apiOrder){
-          var local = orders.find(function(o){ return o.tracking === apiOrder.tracking && !o.apiId; });
+          var local = orders.find(function(o){
+            if(o.apiId) return false;
+            if(o.tracking === apiOrder.tracking) return true;
+            var a = upsMatchKey(o.tracking), b = upsMatchKey(apiOrder.tracking);
+            return !!(a && a===b);
+          });
           if(local){
             local.apiId = apiOrder.id;
             if(apiOrder.track_aliases && apiOrder.track_aliases.length){
@@ -16756,13 +16826,14 @@ function aiDoActions(actions){
       if(hit){ id = hit.id; order.apiId = id; }
     }
     if(!id) return;
-    await apiCall('PATCH', '/api/orders/' + id, {
-      status:       'done',
-      tracking:     order.tracking || null,
-      packed_by:    order.packedBy    || null,
-      assigned_to:  order.assignedTo  || null,
-      completed_at: order.packedAt || new Date().toISOString()
-    });
+    var body = { status: 'done' };
+    if(order.tracking) body.tracking = order.tracking;
+    if(order.packedBy) body.packed_by = order.packedBy;
+    if(order.assignedTo) body.assigned_to = order.assignedTo;
+    var when = order.packedAt;
+    if(!when && /^\d{4}-\d{2}-\d{2}T/.test(String(order.completedAt||''))) when = order.completedAt;
+    if(when) body.completed_at = when;
+    await apiCall('PATCH', '/api/orders/' + id, body);
   };
 
   function accountOrderFromApi(o){
@@ -16851,13 +16922,17 @@ function aiDoActions(actions){
       var packedMark = doneLocal[o.tracking] || packMarkFor(o.tracking, doneLocal);
       if(o.tracking && packedMark && o.status!=='done' && o.status!=='oos'){
         o.status = packedMark==='oos' ? 'oos' : 'done';
-        o.completedAt = o.completedAt || packedMark;
+        if(/^\d{4}-\d{2}-\d{2}T/.test(String(packedMark))){
+          o.packedAt = o.packedAt || packedMark;
+          o.completedAt = o.completedAt || packedMark;
+        }
         o.carried = false;
         if(o.apiId){
-          apiCall('PATCH', '/api/orders/'+o.apiId, {
-            status: o.status,
-            completed_at: new Date().toISOString()
-          }).catch(function(){});
+          var packBody = { status: o.status };
+          if(o.packedBy) packBody.packed_by = o.packedBy;
+          var packWhen = o.packedAt || '';
+          if(/^\d{4}-\d{2}-\d{2}T/.test(String(packWhen))) packBody.completed_at = packWhen;
+          apiCall('PATCH', '/api/orders/'+encodeURIComponent(o.apiId), packBody).catch(function(){});
         }
       }
     });
@@ -16920,6 +16995,17 @@ function aiDoActions(actions){
       mergeAccountOrdersIntoScreen();
     }
     applyPackedToday(orders);
+    if(!window._upsStorageRepaired && typeof apiCall==='function'){
+      window._upsStorageRepaired = true;
+      (orders||[]).forEach(function(o){
+        if(!o || !o._trackingRewritten || !o.apiId) return;
+        apiCall('PATCH', '/api/orders/'+encodeURIComponent(o.apiId), {
+          tracking: o.tracking,
+          trackAliases: o.trackAliases || []
+        }).catch(function(){});
+        o._trackingRewritten = '';
+      });
+    }
     refreshAfterPack();
     if(typeof refreshExternalNav==='function') refreshExternalNav();
   };
@@ -17723,19 +17809,32 @@ function editExceptionOrder(tracking){
   });
   renderExceptions();
 }
+function labelForPacker(value){
+  if(!value) return '';
+  var hit = (typeof packers!=='undefined' ? packers : []).find(function(p){
+    return p && (p.id===value || p.name===value);
+  });
+  return hit ? hit.name : String(value);
+}
 function recordPackProof(order, raw, packer){
   if(!order || !order.tracking || !window.warehubApi) return Promise.resolve(false);
-  var name = (packer && packer.name) || (typeof currentPacker!=='undefined' && currentPacker && currentPacker.name) || '';
+  var name = (packer && packer.name) || order.packedByName || '';
+  if(!name && order.packedBy) name = labelForPacker(order.packedBy);
+  if(!name && typeof currentPacker!=='undefined' && currentPacker && currentPacker.name) name = currentPacker.name;
   var sku = (order.skus||[]).map(function(s){ return s.sku; }).filter(Boolean).join(', ');
   var tracking = exceptionTrackText(order.tracking).replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+  if(typeof preferredUpsStored==='function') tracking = preferredUpsStored(tracking) || tracking;
   if(tracking.length<8) return Promise.resolve(false);
+  var when = order.packedAt;
+  if(!when && /^\d{4}-\d{2}-\d{2}T/.test(String(order.completedAt||''))) when = order.completedAt;
+  if(!when) when = new Date().toISOString();
   return window.warehubApi('POST', '/api/pack-proofs', {
     tracking: tracking,
     carrier: order.carrier || dc(tracking) || '',
     packer: name,
     sku: sku,
     raw: raw || order.tracking || '',
-    packed_at: order.packedAt || new Date().toISOString()
+    packed_at: when
   }).then(function(result){
     return !!(result && !result.error);
   }).catch(function(){ return false; });
@@ -17777,11 +17876,13 @@ async function findPackProof(){
   if(rows.length){
     box.innerHTML = rows.map(function(r){
       var when = r.packed_at ? new Date(r.packed_at).toLocaleString() : '';
+      if(r.packed_at && when==='Invalid Date') when = String(r.packed_at);
+      var who = labelForPacker(r.packer);
       return '<div style="padding:8px 0;border-top:1px solid var(--bdr);">'
         +'<div style="color:var(--gn);font-weight:700;">Packed</div>'
         +'<div>'+when+' · '+(r.carrier||'Unknown')+'</div>'
         +'<div style="font-family:ui-monospace,monospace;">'+(r.tracking||'')+'</div>'
-        +'<div>Packer: '+(r.packer||'—')+' · SKU: '+(r.sku||'—')+'</div>'
+        +'<div>Packer: '+(who||'not saved')+' · SKU: '+(r.sku||'—')+'</div>'
         +(r.raw_scan ? '<div style="color:var(--td);">Gun read: '+r.raw_scan+'</div>' : '')
         +'</div>';
     }).join('');
@@ -17793,12 +17894,23 @@ async function findPackProof(){
     box.innerHTML = '<span style="color:var(--am);">Not found. A proof row is saved only when a label is packed after this update. Yesterday was not copied back.</span>';
     return;
   }
-  var imported = order.imported_at ? new Date(order.imported_at).toLocaleString() : 'unknown time';
+  var importedRaw = order.imported_at || '';
+  var imported = 'unknown day';
+  if(importedRaw){
+    var importedDate = new Date(importedRaw);
+    imported = isNaN(importedDate.getTime()) ? String(importedRaw).slice(0, 10) : importedDate.toLocaleDateString();
+  }
   var packed = order.status==='done';
-  var whenDone = order.completed_at || '';
+  var whenDone = '';
+  if(order.completed_at){
+    var doneDate = new Date(order.completed_at);
+    whenDone = isNaN(doneDate.getTime()) ? String(order.completed_at) : doneDate.toLocaleString();
+  }
+  var packerName = labelForPacker(order.packed_by);
   box.innerHTML = '<div style="padding:8px 0;border-top:1px solid var(--bdr);">'
     +'<div style="color:'+(packed?'var(--gn)':'var(--am)')+';font-weight:700;">'+(packed?'Packed earlier':'Imported, not marked packed')+'</div>'
     +'<div>Imported '+imported+(whenDone?' · done '+whenDone:'')+'</div>'
+    +'<div>Packer: '+(packerName || 'not saved on this order')+'</div>'
     +'<div>'+(order.carrier||'Unknown')+'</div>'
     +'<div style="font-family:ui-monospace,monospace;">'+(order.tracking||'')+'</div>'
     +'<div style="color:var(--td);">This is the order record. The 45-day proof row starts with the next pack.</div>'
@@ -17831,19 +17943,23 @@ async function markOrderPacked(o, raw){
     return false;
   }
   o.tracking = tracking;
+  if(!o.packedBy && typeof currentPacker!=='undefined' && currentPacker){
+    o.packedBy = currentPacker.id;
+    o.packedByName = currentPacker.name;
+  }
+  o.packedAt = o.packedAt && /^\d{4}-\d{2}-\d{2}T/.test(String(o.packedAt)) ? o.packedAt : new Date().toISOString();
   var saved = await recordPackProof(o, raw, (typeof currentPacker!=='undefined' && currentPacker) ? currentPacker : null);
   if(!saved){
     alert('The Find record was not saved. Stay signed in and try again. This label is still unpacked.');
     return false;
   }
   o.status='done';
-  o.packedAt=o.packedAt || new Date().toISOString();
   o.completedAt=o.completedAt || new Date().toLocaleTimeString();
   o.manualClose=true;
   window._manualPacked = window._manualPacked || {};
-  window._manualPacked[o.tracking] = o.completedAt;
-  if(typeof idbPatchOrder==='function') idbPatchOrder(o.tracking, { status:'done', completedAt: o.completedAt });
-  rememberPackedToday(o.tracking, 'done');
+  window._manualPacked[o.tracking] = o.packedAt;
+  if(typeof idbPatchOrder==='function') idbPatchOrder(o.tracking, { status:'done', completedAt: o.packedAt, packedBy: o.packedBy || null });
+  rememberPackedToday(o.tracking, o.packedAt);
   o.scanAudit = o.scanAudit || [];
   o.scanAudit.push({at:new Date().toISOString(), raw:raw||'MANUAL-CONFIRM'});
   (window._accountTodayOrders||[]).forEach(function(a){
