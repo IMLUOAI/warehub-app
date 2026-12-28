@@ -2847,6 +2847,106 @@ function ups1ZOk(trk){
 function normalizeTracking(s){
   return String(s||'').toUpperCase().replace(/[^0-9A-Z]/g,'');
 }
+// TRACK_CANON — the barcode is the 18-character 1Z. PDF text glues on a
+// country suffix (US, IU, CA, MX). O and 0 are the same only in the
+// 6-character account segment (positions 3-8). The serial is never fuzzy.
+function storedTrackingValue(raw){
+  var text = String(raw||'').trim();
+  if(!text) return '';
+  var upper = text.toUpperCase();
+  var page = upper.match(/_P\d+$/);
+  var base = page ? upper.slice(0, upper.length - page[0].length) : upper;
+  var n = base.replace(/[^0-9A-Z]/g,'');
+  var m = n.match(/^(1Z[0-9A-Z]{16})(US|IU|CA|MX)$/);
+  if(!m) return text;
+  return m[1] + (page ? page[0] : '');
+}
+function upsCore(raw){
+  var upper = String(raw||'').toUpperCase().trim().replace(/_P\d+$/,'');
+  var n = upper.replace(/[^0-9A-Z]/g,'');
+  var m = n.match(/^(1Z[0-9A-Z]{16})(US|IU|CA|MX)?$/);
+  return m ? m[1] : '';
+}
+function upsMatchKey(raw){
+  var core = upsCore(raw);
+  if(!core) return '';
+  return core.slice(0, 2) + core.slice(2, 8).replace(/O/g, '0') + core.slice(8);
+}
+function canonicalizeOrder(o){
+  if(!o || !o.tracking) return o;
+  var raw = String(o.tracking);
+  var stored = storedTrackingValue(raw);
+  if(stored && stored !== raw){
+    if(!o.trackAliases) o.trackAliases = [];
+    var n = normalizeTracking(raw);
+    if(n && o.trackAliases.indexOf(n) < 0) o.trackAliases.push(n);
+    o.tracking = stored;
+  }
+  return o;
+}
+function upsOrdersForScan(raw){
+  var key = upsMatchKey(raw);
+  if(!key) return [];
+  var hits = [];
+  (orders||[]).forEach(function(o){
+    if(!o) return;
+    var vals = [o.tracking].concat(o.trackAliases||[]).concat(aliasesFor(o.tracking)||[]);
+    for(var i=0;i<vals.length;i++){
+      if(upsMatchKey(vals[i])===key){ hits.push(o); return; }
+    }
+  });
+  return hits;
+}
+function editDistance(a, b){
+  a = String(a||''); b = String(b||'');
+  if(Math.abs(a.length - b.length) > 2) return 99;
+  var prev = [];
+  for(var j=0;j<=b.length;j++) prev[j] = j;
+  for(var i=1;i<=a.length;i++){
+    var cur = [i];
+    var rowMin = i;
+    for(var k=1;k<=b.length;k++){
+      var cost = a.charAt(i-1)===b.charAt(k-1) ? 0 : 1;
+      cur[k] = Math.min(prev[k] + 1, cur[k-1] + 1, prev[k-1] + cost);
+      if(cur[k] < rowMin) rowMin = cur[k];
+    }
+    if(rowMin > 2) return 99;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+function nearestTracking(scanned){
+  var a = normalizeTracking(scanned);
+  var best = '', bestD = 3;
+  (orders||[]).forEach(function(o){
+    if(!o || !o.tracking) return;
+    var raw = String(o.tracking).toUpperCase();
+    var d = Math.min(editDistance(a, normalizeTracking(raw)), editDistance(a, upsCore(raw) || normalizeTracking(raw)));
+    if(d >= 1 && d < bestD){ bestD = d; best = raw; }
+  });
+  return best;
+}
+function showUpsPick(scanned, hits){
+  var bar = document.getElementById('err-bar');
+  if(!bar) return;
+  bar.classList.add('show');
+  bar.textContent = '';
+  var title = document.createElement('div');
+  title.textContent = 'Two orders match '+scanned+'. Pick the shelf.';
+  bar.appendChild(title);
+  hits.forEach(function(o){
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn';
+    btn.style.margin = '6px 6px 0 0';
+    var sku = '';
+    (o.skus||[]).forEach(function(s){ if(!sku && s && s.sku && s.sku!=='UNKNOWN') sku = s.sku; });
+    btn.textContent = (o.shelf || 'no shelf') + (sku ? ' · '+sku : '') + ' · ' + (o.tracking||'');
+    btn.onclick = function(){ clearErr(); acceptScannedOrder(o); };
+    bar.appendChild(btn);
+  });
+  setFb(ui('Pick the matching order','请选择对应订单'),'var(--am)');
+}
 // UPS_ALIAS_MATCH — a Ground Saver label has two real barcodes. Keep both.
 // Never derive one number from the other, and never keep a shorter prefix of a PIC.
 function extractTrackingCandidates(rawText){
@@ -4737,6 +4837,11 @@ function extractOrder(words, pageH, pageW){
     var digitRuns = pageCompact.match(/\d{12,40}/g) || [];
     digitRuns.forEach(function(d){ fedexBarcodeWindows(d).forEach(addAlias); });
   }
+  var storedTrack = storedTrackingValue(tracking);
+  if(storedTrack && storedTrack !== tracking){
+    addAlias(tracking);
+    tracking = storedTrack;
+  }
 
   return{tracking:tracking, carrier:carrier, hub:hubW?hubW.text:'',
     dest:dest, recipient:recipient, city:city, weight:weight, ref:ref, shelf:shelf,
@@ -4810,7 +4915,10 @@ function learnAliasOnto(order){
 }
 function initOrders(parsed){
   var today = todayISO();
-  (parsed||[]).forEach(function(o){ if(!o.importedOn) o.importedOn = today; });
+  (parsed||[]).forEach(function(o){
+    if(!o.importedOn) o.importedOn = today;
+    canonicalizeOrder(o);
+  });
   orders=parsed; ai=0;
   window._importMath = { file: (parsed||[]).length, inserted: 0, skipped: 0 };
   // Fallback date for labels with no readable date of their own (GOFO, USPS,
@@ -6965,6 +7073,8 @@ function doScan(raw){
           extractTrackingCandidates(one).forEach(function(c){
             if(storedNorms.indexOf(c)<0) storedNorms.push(c);
           });
+          var coreStored = upsCore(one);
+          if(coreStored && storedNorms.indexOf(coreStored)<0) storedNorms.push(coreStored);
         });
       }
       addStored(orders[i].tracking);
@@ -6978,12 +7088,30 @@ function doScan(raw){
     if(hit) order = hit;
   }
   if(!order && sawAmbiguous) order = 'AMBIGUOUS';
+  if(order && order!=='AMBIGUOUS'){
+    var keyHits = upsOrdersForScan(scanned);
+    if(keyHits.length > 1){
+      showUpsPick(scanned, keyHits);
+      focusScan();
+      return;
+    }
+  }
   if(order==='AMBIGUOUS'){
     bpErr(); flash('err');
     setErr('✗ Scan matched more than one order. Re-import this batch and check the debug log.');
     setFb(ui('✗ AMBIGUOUS SCAN','✗ 扫到的码不明确'),'var(--rd)');
     dbg('═══ SCAN AMBIGUOUS ═══ raw='+scanned);
     focusScan(); return;
+  }
+
+  if(!order){
+    var upsHits = upsOrdersForScan(scanned);
+    if(upsHits.length === 1) order = upsHits[0];
+    else if(upsHits.length > 1){
+      showUpsPick(scanned, upsHits);
+      focusScan();
+      return;
+    }
   }
 
   if(!order){
@@ -7003,8 +7131,11 @@ function doScan(raw){
     }
     bpErr(); flash('err');
     var shown = scanned;
-    setErr('Not in this batch: '+shown);
-    setFb(ui('Not in this batch: '+shown,'本批没有: '+shown),'var(--rd)');
+    var hint = nearestTracking(scanned);
+    var miss = 'Not in this batch: '+shown;
+    if(hint) miss += '. Did you mean '+hint+'?';
+    setErr(miss);
+    setFb(ui(miss, '本批没有: '+shown),'var(--rd)');
     // Remember the last failed scan so the Feedback form can pre-fill it
     window._scanMisses = window._scanMisses || [];
     window._scanMisses.push({
@@ -7032,19 +7163,21 @@ function doScan(raw){
     focusScan(); return;
   }
 
+  acceptScannedOrder(order);
+  return;
+}
+
+function acceptScannedOrder(order){
+  if(!order) return;
   if(order.status==='done'){
     bpErr(); flash('err');
     setErr('⚠ Already completed at '+order.completedAt);
     setFb(ui('⚠ ALREADY DONE','⚠ 这单已经完成'),'var(--am)');
-    // Show what was packed for this order too, same as a fresh completion —
-    // useful for double-checking a re-scanned already-done label.
     lastCompletedOrderForDisplay = order;
     renderActiveCard();
     focusScan(); return;
   }
 
-  // Set orderStartTime if not already set (used for elapsed time calculation).
-  // Use the assigned packer's last-complete time so timing isn't mixed across packers.
   if(!order.orderStartTime){
     var assignedP = order.assignedTo
       ? packers.find(function(p){ return p.id===order.assignedTo && p.online; })
@@ -7054,11 +7187,8 @@ function doScan(raw){
       || (refPacker && refPacker.loginTime ? refPacker.loginTime : Date.now());
   }
 
-  // Every label waits for the item. One SKU is one scan, or one scan per piece.
-  // Two different SKUs each need their own scan. A linked FNSKU is the same item.
   learnAliasOnto(order);
   beginItemVerify(order);
-  return;
 }
 
 async function recoverMixedLabel(raw){
@@ -7067,6 +7197,13 @@ async function recoverMixedLabel(raw){
   try {
     result = await window.warehubApi('GET', '/api/orders/lookup?tracking='+encodeURIComponent(raw));
   } catch(e){}
+  if(result && result.ambiguous && result.orders && result.orders.length > 1){
+    var choices = result.orders.map(function(o){
+      return (typeof window.accountOrderFromApi==='function') ? window.accountOrderFromApi(o) : o;
+    });
+    showUpsPick(raw, choices);
+    return;
+  }
   var hit = result && result.order;
   if(hit && hit.tracking && typeof window.accountOrderFromApi==='function'){
     var local = window.accountOrderFromApi(hit);
@@ -7182,7 +7319,7 @@ function completeOrder(order, scannedTracking){
 
 function flash(t){ var el=document.getElementById('active-card'); el.classList.add(t); setTimeout(function(){el.classList.remove(t);},320); }
 function setErr(m){ var b=document.getElementById('err-bar'); b.textContent=m; b.classList.add('show'); }
-function clearErr(){ document.getElementById('err-bar').classList.remove('show'); }
+function clearErr(){ var b=document.getElementById('err-bar'); b.textContent=''; b.classList.remove('show'); }
 function setFb(t,c){ var el=document.getElementById('scan-fb'); el.textContent=t; el.style.color=c; }
 function pm(m){ document.getElementById('pmsg').textContent=m; }
 
@@ -16599,7 +16736,7 @@ function aiDoActions(actions){
   function accountOrderFromApi(o){
     var importedOn = String(o.imported_at||'').slice(0,10);
     if(!/^\d{4}-\d{2}-\d{2}$/.test(importedOn)) importedOn = null;
-    return {
+    var built = {
       tracking: o.tracking || '', carrier: o.carrier || '', shelf: o.shelf||'',
       skus: o.skus||[], status: o.status||'pending',
       assignedTo: o.assigned_to||null, packedBy: o.packed_by||null,
@@ -16622,6 +16759,7 @@ function aiDoActions(actions){
       trackAliases: Array.isArray(o.track_aliases) ? o.track_aliases.slice() : [],
       orderStartTime: null, orderEndTime: null
     };
+    return canonicalizeOrder(built);
   }
   window.apiLoadOrders = async function(force){
     window._ordersRefreshError = '';
@@ -16639,7 +16777,9 @@ function aiDoActions(actions){
       return apiCall('GET', '/api/orders?day='+encodeURIComponent(day)).catch(function(){ return null; });
     }));
     var mapped = [];
+    var normalizedCount = 0;
     results.forEach(function(result){
+      if(result && result.trackingNormalized) normalizedCount += result.trackingNormalized;
       if(result && result.orders) mapped = mapped.concat(result.orders.map(accountOrderFromApi));
     });
     if(!mapped.length && !(results[0] && results[0].orders)){
@@ -16647,6 +16787,7 @@ function aiDoActions(actions){
       return;
     }
     window._ordersFetchedAt = Date.now();
+    if(normalizedCount && typeof pm==='function') pm('Updated '+normalizedCount+' UPS tracking number(s) to the barcode form.');
     var today = todayISO();
     var yesterday = days[1];
     var doneLocal = {};
