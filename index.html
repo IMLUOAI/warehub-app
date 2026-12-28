@@ -2807,26 +2807,24 @@ var TPATS=[
 ];
 
 function uspsPrintedTracking(words, rows, rowKeys){
+  var chunks = [];
   var label = null;
   for(var i=0;i<words.length;i++){
     if(/TRACKING/i.test(words[i].text||'')){ label = words[i]; break; }
   }
-  var chunks = [];
   if(label){
     rowKeys.filter(function(rk){ return rk >= label.top - 8 && rk <= label.top + 40; }).forEach(function(rk){
-      chunks.push(rows[rk].slice().sort(function(a,b){ return a.x-b.x; }).map(function(w){ return String(w.text||'').replace(/\D/g,''); }).join(''));
+      chunks.push(rows[rk].slice().sort(function(a,b){ return a.x-b.x; }).map(function(w){ return w.text; }).join(' '));
     });
   }
-  chunks.push(words.map(function(w){ return String(w.text||'').replace(/\D/g,''); }).join(''));
-  for(var c=0;c<chunks.length;c++){
-    var digits = chunks[c];
-    if(!digits) continue;
-    var routed = digits.match(/420\d{9}(9\d{21})/) || digits.match(/420\d{5}(9\d{21})/);
-    if(routed) return routed[1];
-    var printed = digits.match(/(9[2345]\d{20})/);
-    if(printed) return printed[1];
-  }
-  return null;
+  chunks.push(words.map(function(w){ return w.text; }).join(' '));
+  var best = '';
+  chunks.forEach(function(chunk){
+    extractTrackingCandidates(chunk).forEach(function(c){
+      if(isUspsPic(c) && c.length > best.length) best = c;
+    });
+  });
+  return best || null;
 }
 
 function ups1ZOk(trk){
@@ -2850,37 +2848,58 @@ function normalizeTracking(s){
   return String(s||'').toUpperCase().replace(/[^0-9A-Z]/g,'');
 }
 // UPS_ALIAS_MATCH — a Ground Saver label has two real barcodes. Keep both.
-// Never derive one from the other, and never match a shorter prefix.
+// Never derive one number from the other, and never keep a shorter prefix of a PIC.
 function extractTrackingCandidates(rawText){
-  var text = normalizeTracking(rawText);
   var found = {};
   function add(v){
     v = normalizeTracking(v);
     if(!v || found[v]) return;
-    found[v] = 1;
+    if(/^1Z[0-9A-Z]{16}$/.test(v) || isUspsPic(v)) found[v] = 1;
   }
-  var z, m;
-  var reZ = /1Z[0-9A-Z]{16}/g;
-  while((m = reZ.exec(text))) add(m[0]);
-  function addBounded(re){
-    re.lastIndex = 0;
-    while((m = re.exec(text))) add(m[1]);
-  }
-  addBounded(/(?:^|[^0-9])(9[2345]\d{24})(?!\d)/g);
-  addBounded(/(?:^|[^0-9])(9[2345]\d{20})(?!\d)/g);
-  addBounded(/(?:^|[^0-9])(9[2345]\d{18})(?!\d)/g);
-  var re420 = /420\d{5}(9[2345]\d{18,24})/g;
-  while((m = re420.exec(text))){
-    if(m[1].length===20 || m[1].length===22 || m[1].length===26) add(m[1]);
-  }
-  var re420z = /420\d{9}(9[2345]\d{18,24})/g;
-  while((m = re420z.exec(text))){
-    if(m[1].length===20 || m[1].length===22 || m[1].length===26) add(m[1]);
-  }
+  var text = String(rawText||'');
+  var alnum = normalizeTracking(text);
+  var mz, reZ = /1Z[0-9A-Z]{16}/g;
+  while((mz = reZ.exec(alnum))) add(mz[0]);
+  // Letters split numbers. Spaces stay inside a run so "9261 2903 …" stays one PIC.
+  text.split(/[A-Za-z]+/).forEach(function(part){
+    var digits = part.replace(/\D/g,'');
+    if(!digits) return;
+    if(/^(?:9[2345]\d{18}|9[2345]\d{20}|9[2345]\d{24})$/.test(digits)) add(digits);
+    if(digits.length < 23 || digits.length > 40 || digits.slice(0,3)!=='420') return;
+    var rest = digits.slice(3);
+    var options = [];
+    [5,9].forEach(function(zlen){
+      [26,22,20].forEach(function(plen){
+        if(rest.length < zlen + plen) return;
+        var pic = rest.substr(zlen, plen);
+        if(!isUspsPic(pic)) return;
+        var longer = false;
+        [26,22,20].forEach(function(n2){
+          if(n2 <= plen || rest.length < zlen + n2) return;
+          if(isUspsPic(rest.substr(zlen, n2))) longer = true;
+        });
+        if(longer) return;
+        if(options.indexOf(pic)<0) options.push(pic);
+      });
+    });
+    var passed = options.filter(uspsPicOk);
+    (passed.length ? passed : options).forEach(add);
+  });
   return Object.keys(found);
 }
 function isUspsPic(v){
   return /^9[2345]\d{18}$/.test(v) || /^9[2345]\d{20}$/.test(v) || /^9[2345]\d{24}$/.test(v);
+}
+// Publication 199 §4.6 — weight 3,1,3,1 from the right, excluding the check digit.
+function uspsPicOk(pic){
+  if(!isUspsPic(pic)) return false;
+  var body = pic.slice(0, -1);
+  var sum = 0, weight = 3;
+  for(var i = body.length - 1; i >= 0; i--){
+    sum += (body.charCodeAt(i) - 48) * weight;
+    weight = weight === 3 ? 1 : 3;
+  }
+  return (10 - (sum % 10)) % 10 === (pic.charCodeAt(pic.length - 1) - 48);
 }
 function upsPairFromText(raw){
   var compact = String(raw||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
@@ -3469,6 +3488,19 @@ async function idbRestoreBatch(){
 
 // Background: re-render low-res (display) thumbnails from stored PDF
 async function renderThumbnailsFromPdf(pdfAb, metaOrders){
+  var run = (window._aliasBackfillPromise || Promise.resolve()).then(function(){
+    return _renderThumbnailsFromPdf(pdfAb, metaOrders);
+  });
+  window._aliasBackfillPromise = run.then(function(v){
+    window._aliasBackfillDone = true;
+    return v;
+  }, function(err){
+    window._aliasBackfillDone = true;
+    throw err;
+  });
+  return window._aliasBackfillPromise;
+}
+async function _renderThumbnailsFromPdf(pdfAb, metaOrders){
   if(typeof pdfjsLib==='undefined'){
     await new Promise(function(res,rej){
       var s=document.createElement('script');
@@ -3479,49 +3511,70 @@ async function renderThumbnailsFromPdf(pdfAb, metaOrders){
     pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
   }
   var pdf = await pdfjsLib.getDocument({data: pdfAb.slice(0)}).promise;
-  // 1.5× gives ~108 DPI — readable in UI cards, uses 44% less GPU/CPU memory than 2×
   var IMG_SCALE = Math.min(1.5, window.devicePixelRatio || 1);
+  var resolveText = function(){};
+  window._aliasBackfillDone = false;
+  window._aliasTextReady = new Promise(function(res){ resolveText = res; });
+  function absorbPageText(tc, tracking){
+    var groups = {};
+    (tc.items||[]).forEach(function(it){
+      var y = Math.round(((it.transform && it.transform[5]) || 0)/4)*4;
+      if(!groups[y]) groups[y] = [];
+      groups[y].push(it.str||'');
+    });
+    var cands = [];
+    function take(list){
+      (list||[]).forEach(function(c){ if(c && cands.indexOf(c)<0) cands.push(c); });
+    }
+    Object.keys(groups).forEach(function(y){ take(extractTrackingCandidates(groups[y].join(' '))); });
+    take(extractTrackingCandidates((tc.items||[]).map(function(it){ return it.str||''; }).join(' ')));
+    var live = orders.find(function(o){ return o.tracking===tracking; });
+    if(live && cands.length){
+      if(!live.trackAliases) live.trackAliases = [];
+      cands.forEach(function(c){
+        if(c!==normalizeTracking(live.tracking) && live.trackAliases.indexOf(c)<0){
+          live.trackAliases.push(c);
+          live.aliasDirty = true;
+        }
+      });
+    }
+  }
   try{
     for(var i=0; i<metaOrders.length; i++){
       var m = metaOrders[i];
       if(m.pageIndex == null) continue;
-      var page   = await pdf.getPage(m.pageIndex);
       try {
+        var page = await pdf.getPage(m.pageIndex);
         var tc = await page.getTextContent();
-        var raw = (tc.items||[]).map(function(it){ return it.str||''; }).join(' ');
-        var cands = extractTrackingCandidates(raw);
-        var live = orders.find(function(o){ return o.tracking===m.tracking; });
-        if(live && cands.length){
-          var owned = cands.indexOf(normalizeTracking(live.tracking))>=0
-            || (live.trackAliases||[]).some(function(a){ return cands.indexOf(normalizeTracking(a))>=0; });
-          if(owned){
-            if(!live.trackAliases) live.trackAliases = [];
-            cands.forEach(function(c){
-              if(c!==normalizeTracking(live.tracking) && live.trackAliases.indexOf(c)<0){
-                live.trackAliases.push(c);
-                live.aliasDirty = true;
-              }
-            });
-          }
-        }
+        absorbPageText(tc, m.tracking);
       } catch(e){}
-      var vp     = page.getViewport({scale: IMG_SCALE});
+      if((i+1) % 20 === 0) await new Promise(function(r){ setTimeout(r, 0); });
+    }
+    rememberBatchAliases(orders);
+    if(typeof window.apiPushAliases==='function') window.apiPushAliases();
+    window._aliasBackfillDone = true;
+    resolveText();
+    for(var j=0; j<metaOrders.length; j++){
+      var m2 = metaOrders[j];
+      if(m2.pageIndex == null) continue;
+      var page2 = await pdf.getPage(m2.pageIndex);
+      var vp = page2.getViewport({scale: IMG_SCALE});
       var canvas = document.createElement('canvas');
       canvas.width = vp.width; canvas.height = vp.height;
       var ctx = canvas.getContext('2d');
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'medium';
-      await page.render({canvasContext:ctx, viewport:vp}).promise;
-      var liveOrder = orders.find(function(o){ return o.tracking === m.tracking; });
+      await page2.render({canvasContext:ctx, viewport:vp}).promise;
+      var liveOrder = orders.find(function(o){ return o.tracking === m2.tracking; });
       if(liveOrder) liveOrder.pageImg = canvas.toDataURL('image/jpeg', 0.80);
       canvas.width = 0; canvas.height = 0;
-      if((i+1) % 10 === 0){ renderQueue(); renderAssignPanel(); await new Promise(function(r){ setTimeout(r, 0); }); }
+      if((j+1) % 10 === 0){ renderQueue(); renderAssignPanel(); await new Promise(function(r){ setTimeout(r, 0); }); }
     }
   } finally {
+    resolveText();
+    window._aliasBackfillDone = true;
     try{ pdf.destroy(); }catch(e){}
   }
-  rememberBatchAliases(orders);
-  if(typeof window.apiPushAliases==='function') window.apiPushAliases();
   renderQueue(); renderAssignPanel();
   pm('✓ Thumbnails ready — '+metaOrders.length+' label(s) loaded.');
 }
@@ -4662,6 +4715,16 @@ function extractOrder(words, pageH, pageW){
     if(trackAliases.indexOf(v)<0) trackAliases.push(v);
   }
   addAlias(tracking);
+  var aliasRows = {};
+  words.forEach(function(w){
+    var rk = Math.round(w.top/4)*4;
+    if(!aliasRows[rk]) aliasRows[rk] = [];
+    aliasRows[rk].push(w);
+  });
+  Object.keys(aliasRows).forEach(function(rk){
+    var rowText = aliasRows[rk].slice().sort(function(a,b){ return a.x-b.x; }).map(function(w){ return w.text; }).join(' ');
+    extractTrackingCandidates(rowText).forEach(addAlias);
+  });
   extractTrackingCandidates(words.map(function(w){ return w.text; }).join(' ')).forEach(addAlias);
   extractTrackingCandidates(pageCompact).forEach(addAlias);
   var ones = trackAliases.filter(function(v){ return /^1Z[A-Z0-9]{16}$/.test(v) && ups1ZOk(v); });
@@ -6872,6 +6935,13 @@ function doScan(raw){
   pushScan(scannedExtracted);
   whExtractTrackingCandidates(scanned).forEach(function(c){ pushScan(c.tracking); });
   whExtractTrackingCandidates(scannedExtracted).forEach(function(c){ pushScan(c.tracking); });
+  // A 26-digit PIC's first 22 digits is not a second tracking number.
+  scanSequence = scanSequence.filter(function(c){
+    if(!isUspsPic(c)) return true;
+    return !scanSequence.some(function(other){
+      return other!==c && isUspsPic(other) && other.length>c.length && other.indexOf(c)===0;
+    });
+  });
 
   var order = null;
   var sawAmbiguous = false;
@@ -6882,14 +6952,20 @@ function doScan(raw){
       var storedNorms = [];
       function addStored(v){
         if(!v) return;
-        var n = norm(v);
-        if(n && n.length >= 8 && storedNorms.indexOf(n) < 0) storedNorms.push(n);
-        var l12 = last12(v);
-        if(l12 && l12.length === 12 && storedNorms.indexOf(l12) < 0) storedNorms.push(l12);
-        var bareStored = fedexTrackingDigits(String(v).replace(/\D/g,''));
-        if(bareStored && storedNorms.indexOf(bareStored)<0) storedNorms.push(bareStored);
-        var picStored = uspsPic(v);
-        if(picStored && storedNorms.indexOf(picStored)<0) storedNorms.push(picStored);
+        var versions = [String(v)];
+        var stripped = String(v).replace(/_p\d+$/i,'');
+        if(stripped && stripped!==String(v)) versions.push(stripped);
+        versions.forEach(function(one){
+          var n = norm(one);
+          if(n && n.length >= 8 && storedNorms.indexOf(n) < 0) storedNorms.push(n);
+          var l12 = last12(one);
+          if(l12 && l12.length === 12 && storedNorms.indexOf(l12) < 0) storedNorms.push(l12);
+          var bareStored = fedexTrackingDigits(String(one).replace(/\D/g,''));
+          if(bareStored && storedNorms.indexOf(bareStored)<0) storedNorms.push(bareStored);
+          extractTrackingCandidates(one).forEach(function(c){
+            if(storedNorms.indexOf(c)<0) storedNorms.push(c);
+          });
+        });
       }
       addStored(orders[i].tracking);
       (orders[i].trackAliases||[]).forEach(addStored);
@@ -6911,6 +6987,16 @@ function doScan(raw){
   }
 
   if(!order){
+    if(window._aliasTextReady && !window._aliasBackfillDone && window._aliasWaitUsed!==scanned){
+      window._aliasWaitUsed = scanned;
+      setFb(ui('Reading both barcodes off the labels…','正在读取面单上的两个条码…'),'var(--am)');
+      var again = scanned;
+      window._aliasTextReady.then(function(){
+        if(window._aliasWaitUsed===again) window._aliasWaitUsed = '';
+        doScan(again);
+      }).catch(function(){ doScan(again); });
+      return;
+    }
     if(!window._skipMixedLookup && typeof window.warehubApi==='function'){
       recoverMixedLabel(scanned);
       return;
