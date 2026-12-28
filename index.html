@@ -3497,7 +3497,10 @@ async function renderThumbnailsFromPdf(pdfAb, metaOrders){
           if(owned){
             if(!live.trackAliases) live.trackAliases = [];
             cands.forEach(function(c){
-              if(c!==normalizeTracking(live.tracking) && live.trackAliases.indexOf(c)<0) live.trackAliases.push(c);
+              if(c!==normalizeTracking(live.tracking) && live.trackAliases.indexOf(c)<0){
+                live.trackAliases.push(c);
+                live.aliasDirty = true;
+              }
             });
           }
         }
@@ -3518,6 +3521,7 @@ async function renderThumbnailsFromPdf(pdfAb, metaOrders){
     try{ pdf.destroy(); }catch(e){}
   }
   rememberBatchAliases(orders);
+  if(typeof window.apiPushAliases==='function') window.apiPushAliases();
   renderQueue(); renderAssignPanel();
   pm('✓ Thumbnails ready — '+metaOrders.length+' label(s) loaded.');
 }
@@ -4736,6 +4740,9 @@ function learnAliasOnto(order){
   if(added){
     rememberBatchAliases([order]);
     dbg('SCAN-LEARNED alias on '+order.tracking+': '+order.trackAliases.join(','));
+    if(order.apiId && typeof window.warehubApi==='function'){
+      window.warehubApi('PATCH', '/api/orders/'+encodeURIComponent(order.apiId), { trackAliases: order.trackAliases }).catch(function(){});
+    }
   }
 }
 function initOrders(parsed){
@@ -16391,8 +16398,17 @@ function aiDoActions(actions){
   //  ORDERS — sync when imported and when completed
   // ════════════════════════════════════════════════════════════════
 
+  window.apiPushAliases = async function(){
+    if(typeof window.warehubApi!=='function') return;
+    var items = (orders||[]).filter(function(o){ return o && o.tracking && (o.trackAliases||[]).length; }).map(function(o){
+      return { id: o.apiId || '', tracking: o.tracking, trackAliases: o.trackAliases };
+    });
+    if(!items.length) return;
+    await window.warehubApi('POST', '/api/orders/aliases', { items: items }).catch(function(){});
+  };
   window.apiSyncOrders = async function(){
     if(!apiReady() || !orders.length) return;
+    if(typeof window.apiPushAliases==='function') window.apiPushAliases();
     // Only push orders that haven't been synced yet (no apiId) — previously
     // imported orders are left untouched on the server. This preserves
     // multi-day history for the Out-of-Stock lookup tool and history stats;
@@ -16404,6 +16420,7 @@ function aiDoActions(actions){
     if(statusEl) statusEl.textContent = '⟳ Syncing '+unsynced.length+' order(s) to cloud — labels aren\'t searchable in Out-of-Stock until this finishes…';
     var batch = unsynced.map(function(o){
       return { tracking: o.tracking, carrier: o.carrier, shelf: o.shelf||'', skus: o.skus||[],
+               trackAliases: o.trackAliases || [],
                labelDate: o.labelDate || window._batchFallbackDateISO || null, importedOn: o.importedOn || todayISO() };
     });
     var result = await apiCall('POST', '/api/orders', { orders: batch }).catch(function(e){ return { error: e.message }; });
@@ -16434,7 +16451,13 @@ function aiDoActions(actions){
       if(fresh && fresh.orders){
         fresh.orders.forEach(function(apiOrder){
           var local = orders.find(function(o){ return o.tracking === apiOrder.tracking && !o.apiId; });
-          if(local) local.apiId = apiOrder.id;
+          if(local){
+            local.apiId = apiOrder.id;
+            if(apiOrder.track_aliases && apiOrder.track_aliases.length){
+              local.trackAliases = local.trackAliases || [];
+              apiOrder.track_aliases.forEach(function(a){ if(local.trackAliases.indexOf(a)<0) local.trackAliases.push(a); });
+            }
+          }
         });
         window._accountTodayOrders = fresh.orders.map(accountOrderFromApi).filter(function(o){
           return o.importedOn===todayISO();
@@ -16510,6 +16533,7 @@ function aiDoActions(actions){
       paidAt: o.paid_at || '',
       note: o.note || '',
       hasLabel: !!o.has_label,
+      trackAliases: Array.isArray(o.track_aliases) ? o.track_aliases.slice() : [],
       orderStartTime: null, orderEndTime: null
     };
   }
@@ -16608,6 +16632,10 @@ function aiDoActions(actions){
         } else if(srv && (srv.status==='done' || srv.status==='oos')){
           o.status = srv.status;
           o.completedAt = srv.completedAt || o.completedAt;
+        }
+        if(srv && srv.trackAliases && srv.trackAliases.length){
+          o.trackAliases = o.trackAliases || [];
+          srv.trackAliases.forEach(function(a){ if(o.trackAliases.indexOf(a)<0) o.trackAliases.push(a); });
         }
       });
       window._carriedOpen.forEach(function(o){ if(!seen[o.tracking]) orders.push(o); });
