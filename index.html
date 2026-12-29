@@ -1047,6 +1047,7 @@ body.station-mode #pack-left{font-size:120px;}
     <button class="tab" data-view="manager" onclick="gv('manager')" data-i18n="nav_packers">Packers</button>
     <button class="tab" data-view="pack" onclick="gv('pack')" data-i18n="nav_pack">Pack Station</button>
     <button class="tab" data-view="exceptions" onclick="gv('exceptions')" data-i18n="nav_exceptions">Exceptions</button>
+    <button class="tab" data-view="payroll" onclick="gv('payroll')">Payroll</button>
     <button class="tab" id="external-tab" data-view="external" onclick="gv('external')" style="display:none;">External Orders <span id="external-badge" style="display:none;margin-left:4px;background:#f59e0b;color:#111;border-radius:8px;padding:0 6px;font-size:10px;"></span></button>
     <div class="more-wrap">
       <button class="tab" id="more-tab" data-view="more" type="button" onclick="gv('more')" data-i18n="nav_more">More</button>
@@ -1059,6 +1060,7 @@ body.station-mode #pack-left{font-size:120px;}
     <div style="font-size:18px;font-weight:700;margin-bottom:4px;">More</div>
     <button class="more-link" id="external-more" type="button" onclick="gv('external')" style="display:none;">External Orders<span>Paid orders sent in by a store or ERP</span></button>
     <button class="more-link" type="button" onclick="gv('dash')">Dashboard<span>Today's orders, packers, and carriers</span></button>
+    <button class="more-link" type="button" onclick="gv('payroll')">Payroll<span>Badge scan to clock in and clock out</span></button>
     <button class="more-link" type="button" onclick="gv('locations')">Locations<span>Bins, SKUs, and learned pairs</span></button>
     <button class="more-link" type="button" onclick="gv('receiving')">Receiving<span>Stock that just came in</span></button>
     <button class="more-link" type="button" onclick="gv('returns')">Returns<span>Packages coming back</span></button>
@@ -1447,79 +1449,17 @@ body.station-mode #pack-left{font-size:120px;}
   <div id="view-payroll" class="view" style="display:flex;flex-direction:column;overflow-y:auto;">
     <div style="padding:16px 18px;display:flex;flex-direction:column;gap:14px;">
 
-      <!-- Header -->
-      <div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:10px;flex-shrink:0;">
-        <div>
-          <div style="font-size:10px;letter-spacing:3px;color:var(--td);">WAREHOUSE</div>
-          <div style="font-size:18px;font-weight:700;margin-top:2px;">Productivity</div>
-          <div style="font-size:10px;color:var(--td);margin-top:2px;">Packages packed per packer · current shift</div>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0;">
-          <button class="btn" onclick="
-            var btn=this; btn.disabled=true; btn.textContent='⟳ SYNCING…';
-            kvLoadStaff().catch(function(){}).then(function(){
-              renderProductivity();
-              btn.disabled=false; btn.textContent='↺ REFRESH';
-            });
-          " style="font-size:9px;">↺ REFRESH</button>
-          <button class="btn btn-r" onclick="
-            if(!confirm('Reset all packer stats for this shift?')) return;
-            packers.forEach(function(p){ p.ordersCompleted=0;p.dailyOrdersDate='';p.dailyOrdersCompleted=0;p.skusScanned=0;p.orderTimes=[];p.totalPackTime=0;p.shiftSessions=[]; });
-            saveStaff(); renderProductivity(); pm('✓ Shift stats reset.');
-          " style="font-size:9px;">↺ RESET SHIFT</button>
-          <button id="excel-connect-btn" class="btn" style="display:none;" onclick="excelConnect()">Connect Excel</button>
-          <button id="excel-save-btn" class="btn" style="display:none;" onclick="playClickSound();excelSavePayroll()">Save stats</button>
-          <button id="excel-settings-btn" style="display:none;" onclick="excelConnect()"></button>
-        </div>
+      <div id="payroll-clock" style="border:1px solid var(--cy);border-radius:12px;padding:16px;background:var(--sur);">
+        <div style="font-size:10px;letter-spacing:3px;color:var(--cy);">PAYROLL · payroll.wareplatform.com</div>
+        <div style="font-size:22px;font-weight:800;margin:4px 0 6px;">Scan a badge</div>
+        <div style="font-size:12px;color:var(--td);margin-bottom:12px;line-height:1.45;">One scan clocks that packer in. The next scan clocks them out. The time is written on today's row in the pay period below.</div>
+        <input id="payroll-scan" placeholder="Scan packer badge…" autocomplete="off" onkeydown="if(event.key==='Enter'){ payrollScan(this); }" style="width:100%;max-width:520px;padding:14px 12px;font-size:18px;border-radius:8px;background:var(--bg);border:1px solid var(--cy);color:var(--tx);font-family:inherit;"/>
+        <div id="payroll-scan-msg" style="min-height:22px;margin-top:10px;font-size:16px;font-weight:700;"></div>
+        <div id="payroll-on-clock" style="margin-top:8px;"></div>
       </div>
 
-      <!-- KPI row -->
-      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;flex-shrink:0;">
-        <div class="kpi"><div class="lbl">TOTAL PACKED</div><div class="kval" id="prod-total" style="color:var(--cy);">0</div></div>
-        <div class="kpi"><div class="lbl">TOP PACKER</div><div class="kval" id="prod-top" style="color:var(--gn);font-size:14px;">—</div></div>
-        <div class="kpi"><div class="lbl">AVG PER PACKER</div><div class="kval" id="prod-avg" style="color:var(--am);">0</div></div>
-        <div class="kpi"><div class="lbl">ACTIVE NOW</div><div class="kval" id="prod-active" style="color:var(--pu);">0</div></div>
-      </div>
-
-      <!-- Bar chart -->
-      <div style="background:var(--sur);border:1px solid var(--bdr);padding:16px;flex-shrink:0;">
-        <div style="font-size:8px;letter-spacing:2px;color:var(--td);margin-bottom:14px;">PACKAGES PACKED THIS SHIFT</div>
-        <div id="prod-chart" style="display:flex;flex-direction:column;gap:10px;"></div>
-        <div id="prod-empty" style="font-size:11px;color:var(--td);display:none;">No orders completed yet this shift.</div>
-      </div>
-
-      <!-- Per-packer breakdown -->
-      <div style="background:var(--sur);border:1px solid var(--bdr);padding:16px;flex-shrink:0;">
-        <div style="font-size:8px;letter-spacing:2px;color:var(--td);margin-bottom:12px;">PACKER BREAKDOWN</div>
-        <div id="prod-table" style="overflow-x:auto;"></div>
-      </div>
-
-      <!-- Order rate chart (orders per hour) -->
-      <div style="background:var(--sur);border:1px solid var(--bdr);padding:16px;flex-shrink:0;">
-        <div style="font-size:8px;letter-spacing:2px;color:var(--td);margin-bottom:14px;">PACK SPEED (avg min/order)</div>
-        <div id="prod-speed" style="display:flex;flex-direction:column;gap:10px;"></div>
-        <div id="prod-speed-empty" style="font-size:11px;color:var(--td);display:none;">Complete some orders to see pack speed.</div>
-      </div>
-
-      <!-- ── TIMESHEET (all active packers) ─────────────────── -->
-      <div style="background:var(--sur);border:1px solid var(--bdr);padding:16px;flex-shrink:0;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-          <div style="font-size:8px;letter-spacing:2px;color:var(--td);">TIMESHEET · <span id="pr-date"></span></div>
-          <div style="display:flex;gap:16px;font-size:9px;color:var(--td);">
-            <span>Packers: <b style="color:var(--cy);" id="pr-packers">0</b></span>
-            <span>Active: <b style="color:var(--gn);" id="pr-active">0</b></span>
-            <span>Orders: <b style="color:var(--am);" id="pr-orders">0</b></span>
-            <span>Total hrs: <b style="color:var(--pu);" id="pr-hrs">0.00</b></span>
-          </div>
-        </div>
-        <div id="pr-sheet" style="overflow-x:auto;"></div>
-      </div>
-
-      <!-- ── SESSION LOG ─────────────────────────────────────── -->
-      <div style="background:var(--sur);border:1px solid var(--bdr);padding:16px;flex-shrink:0;">
-        <div style="font-size:8px;letter-spacing:2px;color:var(--td);margin-bottom:12px;">CLOCK-IN LOG</div>
-        <div id="pr-log" style="overflow-x:auto;"></div>
-      </div>
+      <!-- ── PAY PERIOD (merged from payroll.wareplatform.com) ── -->
+      <div id="payroll-body"></div>
 
     </div>
   </div>
@@ -1817,7 +1757,6 @@ function applyPlanUIGating(){
 }
 
 function gv(name){
-  if(name==='payroll') name = 'dash';
   var neededFeature = VIEW_FEATURE_MAP[name];
   if(neededFeature && !planAllows(neededFeature)){
     showUpgradePrompt(neededFeature);
@@ -1840,7 +1779,10 @@ function gv(name){
   if(name==='manager'){ renderManagerPanel(); renderPackerPanel(); renderAssignPanel(); }
   if(name==='pack')   { if(window.apiLoadOrders) window.apiLoadOrders(true); renderPackRemaining(); renderQueue(); renderActive(); showLoginOrPack(); renderReplacementSheet(); if(typeof renderPairTable==='function') renderPairTable(); setTimeout(function(){var el=document.getElementById('login-scan-in');if(el)el.focus();},100); }
   if(name==='dash')   renderDash();
-  if(name==='payroll') renderProductivity();
+  if(name==='payroll'){
+    renderPayrollApp();
+    setTimeout(function(){ var el=document.getElementById('payroll-scan'); if(el) el.focus(); }, 80);
+  }
   if(name==='returns'){ renderReturnsList(); renderReturnsStats(); returnsPopulateLocationList(); setTimeout(function(){var el=document.getElementById('return-scan-in');if(el)el.focus();},100); }
   if(name==='fba'){ fbaPopulateSubmittedBy(); renderFbaLog(); renderFbaStats(); fbaReprintLoad(); fbaReprintRender(); fbaGridLoad(); }
   if((name==='returns' || name==='receiving' || name==='vehicle' || name==='fba') && !document.getElementById('view-'+name)){
@@ -6227,6 +6169,7 @@ function loginPacker(rawId){
     });
     p.online=false;
     p.loginTime=null;
+    payApplyPunch(p, false);
 
     if(currentPacker && currentPacker.id===p.id) currentPacker=null;
     bp(440,.12,'sine',.25); setTimeout(function(){ bp(330,.15,'sine',.2); },120);
@@ -6234,7 +6177,10 @@ function loginPacker(rawId){
     document.getElementById('login-scan-in').value='';
     saveStaff();
     renderPackerPanel(); renderQuickLoginBtns();
+    renderPayrollClock();
     if(document.getElementById('view-payroll').classList.contains('on')) renderProductivity();
+    var payScan=document.getElementById('payroll-scan');
+    if(payScan && document.getElementById('view-payroll').classList.contains('on')){ payScan.value=''; payScan.focus(); }
     showLoginOrPack();
     return;
   }
@@ -6243,6 +6189,7 @@ function loginPacker(rawId){
   p.online=true;
   p.active=true;
   p.loginTime=Date.now();
+  payApplyPunch(p, true);
   // Only override currentPacker if nobody is actively selected yet
   if(!currentPacker || !currentPacker.online) currentPacker=p;
   delete _lastCompleteTime[p.id];  // reset so first order uses loginTime as start
@@ -6254,8 +6201,407 @@ function loginPacker(rawId){
   saveStaff();
   showLoginOrPack();
   renderQueue(); renderActive(); renderPackerPanel(); renderQuickLoginBtns();
+  renderPayrollClock();
+  var payIn=document.getElementById('payroll-scan');
+  if(payIn && document.getElementById('view-payroll').classList.contains('on')){ payIn.value=''; payIn.focus(); }
 }
 
+function payrollScan(input){
+  var v = String((input && input.value) || '').trim().toUpperCase();
+  if(input) input.value = '';
+  if(!v) return;
+  loginPacker(v);
+  if(input) input.focus();
+}
+function renderPayrollClock(){
+  var board = document.getElementById('payroll-on-clock');
+  if(!board) return;
+  var online = (packers||[]).filter(function(p){ return p && p.online; });
+  if(!online.length){
+    board.innerHTML = '<div style="font-size:13px;color:var(--td);">Nobody is clocked in.</div>';
+    return;
+  }
+  board.innerHTML = online.map(function(p){
+    var mins = p.loginTime ? Math.floor((Date.now()-p.loginTime)/60000) : 0;
+    var elapsed = mins<60 ? (mins+'m') : (Math.floor(mins/60)+'h '+(mins%60)+'m');
+    var col = packerColor(p);
+    return '<div style="display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--bdr);">'
+      +'<span style="color:'+col+';font-weight:700;">'+p.name+'</span>'
+      +'<span style="color:var(--gn);">In · '+elapsed+'</span></div>';
+  }).join('');
+}
+function wantsPayrollStation(){
+  var host = '';
+  var q = '';
+  try { host = String(location.hostname||''); q = String(location.search||'')+String(location.hash||''); } catch(e){}
+  return host === 'payroll.wareplatform.com' || /(^|[?#&])payroll\b/i.test(q);
+}
+var PAY_STORE = 'warehub_payroll_v1';
+function payPad(n){ return String(n).padStart(2,'0'); }
+function payIso(d){ return d.getFullYear()+'-'+payPad(d.getMonth()+1)+'-'+payPad(d.getDate()); }
+function payParse(iso){ var p = String(iso||'').split('-'); return new Date(+p[0], (+p[1]||1)-1, +p[2]||1); }
+function payMonday(d){
+  var x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  var day = x.getDay();
+  x.setDate(x.getDate() + (day===0 ? -6 : 1-day));
+  return x;
+}
+function payAddDays(d, n){ var x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate()+n); return x; }
+function payHm(d){ return payPad(d.getHours())+':'+payPad(d.getMinutes()); }
+function payLabel(d){ return d.toLocaleDateString(undefined, { month:'short', day:'numeric' }); }
+function payEsc(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&','<':'<','>':'>','"':'"'}[c]; }); }
+function payBlank(){ return { employees:[], view:'', month:'', unlocked:{}, showArchived:false }; }
+function payLoad(){
+  var st = payBlank();
+  try { st = Object.assign(payBlank(), JSON.parse(localStorage.getItem(PAY_STORE)||'null')||{}); } catch(e){}
+  if(!Array.isArray(st.employees)) st.employees = [];
+  if(!st.unlocked) st.unlocked = {};
+  var changed = false;
+  (packers||[]).forEach(function(p){
+    if(!p || !p.name) return;
+    var emp = st.employees.find(function(e){ return e.packerId===p.id || String(e.name||'').toLowerCase()===String(p.name).toLowerCase(); });
+    if(!emp){
+      emp = { id:'pay_'+p.id, name:p.name, role:'Part-time', rate:18, archived:false, packerId:p.id, notes:{}, days:{} };
+      st.employees.push(emp);
+      changed = true;
+    } else if(!emp.packerId){ emp.packerId = p.id; changed = true; }
+    (p.shiftSessions||[]).forEach(function(s){
+      var inn = s && s.clockIn ? new Date(s.clockIn) : null;
+      if(!inn || isNaN(inn.getTime())) return;
+      var key = payIso(inn);
+      if(!emp.days[key]) emp.days[key] = { in:'', out:'', brk:0 };
+      if(!emp.days[key].in){ emp.days[key].in = payHm(inn); changed = true; }
+      var out = s.clockOut ? new Date(s.clockOut) : null;
+      if(out && !isNaN(out.getTime()) && !emp.days[key].out){ emp.days[key].out = payHm(out); changed = true; }
+    });
+    if(p.online && p.loginTime){
+      var keyNow = payIso(new Date());
+      if(!emp.days[keyNow]) emp.days[keyNow] = { in:'', out:'', brk:0 };
+      if(!emp.days[keyNow].in){ emp.days[keyNow].in = payHm(new Date(p.loginTime)); changed = true; }
+    }
+  });
+  if(!st.view){ st.view = payIso(payMonday(new Date())); changed = true; }
+  if(changed) paySave(st);
+  return st;
+}
+function paySave(st){ try { localStorage.setItem(PAY_STORE, JSON.stringify(st)); } catch(e){} }
+function payMinutes(hm){
+  var m = /^(\d{1,2}):(\d{2})/.exec(String(hm||'').trim());
+  if(!m) return null;
+  var h = +m[1], min = +m[2];
+  if(h>23 || min>59) return null;
+  return h*60+min;
+}
+function payDayNet(cell){
+  if(!cell) return { hours:0, breakMin:0 };
+  var a = payMinutes(cell.in), b = payMinutes(cell.out);
+  var brk = Math.max(0, +cell.brk || 0);
+  if(a==null || b==null) return { hours:0, breakMin:brk };
+  var span = b-a;
+  if(span<0) span += 1440;
+  return { hours: Math.max(0, (span-brk)/60), breakMin: brk };
+}
+function payWeekMath(emp, monday){
+  var days = [];
+  var reg = 0, ot = 0, brk = 0;
+  for(var i=0;i<7;i++){
+    var key = payIso(payAddDays(monday, i));
+    var net = payDayNet(emp.days && emp.days[key]);
+    var dayOt = Math.max(0, net.hours-8);
+    var dayReg = net.hours-dayOt;
+    reg += dayReg; ot += dayOt; brk += net.breakMin;
+    days.push({ key:key, date:payAddDays(monday, i), hours:net.hours, ot:dayOt, breakMin:net.breakMin });
+  }
+  var extra = Math.max(0, reg-40);
+  ot += extra; reg -= extra;
+  var rate = +emp.rate || 0;
+  return { days:days, reg:reg, ot:ot, breakMin:brk, pay: reg*rate + ot*rate*1.5, rate:rate };
+}
+function payApplyPunch(packer, clockingIn){
+  if(!packer) return;
+  var st = payLoad();
+  var emp = st.employees.find(function(e){ return e.packerId===packer.id || String(e.name||'').toLowerCase()===String(packer.name||'').toLowerCase(); });
+  if(!emp){
+    emp = { id:'pay_'+packer.id, name:packer.name||packer.id, role:'Part-time', rate:18, archived:false, packerId:packer.id, notes:{}, days:{} };
+    st.employees.push(emp);
+  }
+  var key = payIso(new Date());
+  if(!emp.days[key]) emp.days[key] = { in:'', out:'', brk:0 };
+  var hm = payHm(new Date());
+  if(clockingIn){ if(!emp.days[key].in) emp.days[key].in = hm; }
+  else emp.days[key].out = hm;
+  paySave(st);
+  if(document.getElementById('view-payroll') && document.getElementById('view-payroll').classList.contains('on')) renderPayrollApp();
+}
+function payShiftWeek(delta){
+  var st = payLoad();
+  st.view = payIso(payAddDays(payParse(st.view), delta*7));
+  paySave(st); renderPayrollApp();
+}
+function payPickWeek(value){
+  if(!value) return;
+  var st = payLoad();
+  st.view = payIso(payMonday(payParse(value)));
+  paySave(st); renderPayrollApp();
+}
+function payUnlock(){
+  var st = payLoad();
+  st.unlocked[st.view] = true;
+  paySave(st); renderPayrollApp();
+}
+function payEdit(el){
+  var st = payLoad();
+  var emp = st.employees.find(function(e){ return e.id===el.dataset.id; });
+  if(!emp) return;
+  if(el.dataset.pay==='note'){
+    if(!emp.notes) emp.notes = {};
+    emp.notes[el.dataset.day] = el.value;
+  } else if(el.dataset.pay==='name') emp.name = el.value.trim() || emp.name;
+  else if(el.dataset.pay==='role') emp.role = el.value.trim() || 'Part-time';
+  else if(el.dataset.pay==='rate') emp.rate = Math.max(0, +el.value || 0);
+  else {
+    if(!emp.days[el.dataset.day]) emp.days[el.dataset.day] = { in:'', out:'', brk:0 };
+    emp.days[el.dataset.day][el.dataset.pay] = el.dataset.pay==='brk' ? Math.max(0, +el.value || 0) : el.value;
+  }
+  paySave(st); renderPayrollApp();
+}
+function payAddEmployee(){
+  var name = (document.getElementById('pay-new-name')||{}).value || '';
+  name = String(name).trim();
+  if(!name) return;
+  var role = String((document.getElementById('pay-new-role')||{}).value||'Part-time').trim() || 'Part-time';
+  var rate = Math.max(0, +(document.getElementById('pay-new-rate')||{}).value || 18);
+  var st = payLoad();
+  st.employees.push({ id:'pay_'+Date.now(), name:name, role:role, rate:rate, archived:false, packerId:'', notes:{}, days:{} });
+  paySave(st); renderPayrollApp();
+}
+function payArchive(id, archived){
+  var st = payLoad();
+  var emp = st.employees.find(function(e){ return e.id===id; });
+  if(emp) emp.archived = !!archived;
+  paySave(st); renderPayrollApp();
+}
+function payDelete(id){
+  if(!confirm('Delete this employee from payroll? Clock badges already printed stay on the pack station.')) return;
+  var st = payLoad();
+  st.employees = st.employees.filter(function(e){ return e.id!==id; });
+  paySave(st); renderPayrollApp();
+}
+function payToggleArchived(){
+  var st = payLoad();
+  st.showArchived = !st.showArchived;
+  paySave(st); renderPayrollApp();
+}
+function payRows(monday){
+  var st = payLoad();
+  return st.employees.filter(function(e){ return !e.archived; }).map(function(e){
+    var math = payWeekMath(e, monday);
+    return { emp:e, math:math };
+  });
+}
+function payCsv(monday){
+  var lines = ['Employee,Role,Rate,Reg Hrs,Break Min,OT Hrs,Total Pay'];
+  payRows(monday).forEach(function(r){
+    lines.push([r.emp.name, r.emp.role, r.math.rate.toFixed(2), r.math.reg.toFixed(2), r.math.breakMin, r.math.ot.toFixed(2), r.math.pay.toFixed(2)].map(function(v){
+      return '"'+String(v).replace(/"/g,'""')+'"';
+    }).join(','));
+  });
+  return lines.join('\n');
+}
+function payDownload(kind){
+  var st = payLoad();
+  var monday = payParse(st.view);
+  var csv = payCsv(monday);
+  var blob = new Blob([csv], { type: kind==='xls' ? 'application/vnd.ms-excel' : 'text/csv' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'payroll-'+st.view+(kind==='xls'?'.xls':'.csv');
+  a.click();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 1000);
+}
+function payShareCsv(){
+  var st = payLoad();
+  var csv = payCsv(payParse(st.view));
+  if(navigator.share){
+    navigator.share({ title:'Payroll '+st.view, text:csv }).catch(function(){ payDownload('csv'); });
+  } else payDownload('csv');
+}
+function paySendNotices(){
+  var st = payLoad();
+  var monday = payParse(st.view);
+  var friday = payAddDays(monday, 4);
+  var lines = ['Wage notice', 'Pay period: '+payLabel(monday)+' – '+payLabel(friday), 'Payday: '+payLabel(friday), ''];
+  payRows(monday).forEach(function(r){
+    lines.push(r.emp.name+' · '+r.emp.role+' · $'+r.math.rate.toFixed(2)+'/hr · reg '+r.math.reg.toFixed(2)+'h · OT '+r.math.ot.toFixed(2)+'h · $'+r.math.pay.toFixed(2));
+  });
+  var a = document.createElement('a');
+  a.href = 'mailto:?subject='+encodeURIComponent('Wage notice '+payLabel(monday)+' – '+payLabel(friday))+'&body='+encodeURIComponent(lines.join('\n'));
+  a.click();
+}
+function payMonthShift(delta){
+  var st = payLoad();
+  var parts = String(st.month||payIso(new Date()).slice(0,7)).split('-');
+  var d = new Date(+parts[0], (+parts[1]||1)-1+delta, 1);
+  st.month = d.getFullYear()+'-'+payPad(d.getMonth()+1);
+  paySave(st); renderPayrollApp();
+}
+function renderPayrollApp(){
+  var host = document.getElementById('payroll-body');
+  if(!host) return;
+  renderPayrollClock();
+  var st = payLoad();
+  var monday = payParse(st.view);
+  var sunday = payAddDays(monday, 6);
+  var friday = payAddDays(monday, 4);
+  var today = new Date(); today.setHours(0,0,0,0);
+  var past = sunday < today;
+  var locked = past && !st.unlocked[st.view];
+  var dis = locked ? ' disabled' : '';
+  var dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+  var active = st.employees.filter(function(e){ return !e.archived; });
+  var archived = st.employees.filter(function(e){ return e.archived; });
+  var rows = active.map(function(e){ return { emp:e, math:payWeekMath(e, monday) }; });
+  var sumPay = 0, sumReg = 0, sumOt = 0, sumBrk = 0;
+  rows.forEach(function(r){ sumPay += r.math.pay; sumReg += r.math.reg; sumOt += r.math.ot; sumBrk += r.math.breakMin; });
+  function money(n){ return '$'+n.toFixed(2); }
+  function hrs(n){ return n ? n.toFixed(2)+'h' : '—'; }
+  var html = '';
+  html += '<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-end;">'
+    +'<div><div style="font-size:22px;font-weight:800;">Payroll</div>'
+    +'<div style="color:var(--td);margin-top:4px;">Pay period: '+payLabel(monday)+' – '+payLabel(sunday)+' · Payday: '+friday.toLocaleDateString(undefined,{weekday:'long'})+' '+payLabel(friday)+'</div></div>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">'
+    +'<button class="btn" type="button" onclick="payShiftWeek(-1)">← Prev</button>'
+    +'<button class="btn" type="button" onclick="payPickWeek(payIso(payMonday(new Date())))">This week</button>'
+    +'<input type="date" value="'+payIso(monday)+'" onchange="payPickWeek(this.value)" style="padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>'
+    +'<button class="btn" type="button" onclick="payShiftWeek(1)">Next →</button>'
+    +'</div></div>';
+  if(locked){
+    html += '<div style="border:1px solid var(--am);border-radius:10px;padding:10px 12px;color:var(--am);">Past week — read only. Navigate back to prevent accidental edits. <button class="btn" type="button" onclick="payUnlock()">Unlock to edit</button></div>';
+  }
+  var monthCursor = st.month || payIso(monday).slice(0,7);
+  var cursorDate = payParse(monthCursor+'-01');
+  html += '<div style="background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:14px;">'
+    +'<div style="display:flex;justify-content:space-between;align-items:center;"><div style="font-size:12px;letter-spacing:1px;color:var(--td);">LABOR COST — LAST 6 MONTHS</div>'
+    +'<div><button class="btn" type="button" onclick="payMonthShift(-1)">‹</button> <button class="btn" type="button" onclick="payMonthShift(1)">›</button></div></div>'
+    +'<div style="display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:10px;">';
+  for(var m=5;m>=0;m--){
+    var md = new Date(cursorDate.getFullYear(), cursorDate.getMonth()-m, 1);
+    var cost = payMonthCost(md.getFullYear(), md.getMonth());
+    html += '<div><div style="font-size:11px;color:var(--td);">'+md.toLocaleDateString(undefined,{month:'short'})+'</div><div style="font-weight:800;">'+money(cost)+'</div></div>';
+  }
+  html += '</div></div>';
+  rows.forEach(function(r){
+    html += '<div style="background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:12px;">'
+      +'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">'
+      +'<div style="font-weight:800;">'+payEsc(r.emp.name)+'</div>'
+      +'<div style="display:flex;gap:6px;flex-wrap:wrap;">'
+      +'<input '+dis+' data-id="'+payEsc(r.emp.id)+'" data-pay="role" value="'+payEsc(r.emp.role||'Part-time')+'" onchange="payEdit(this)" style="width:110px;padding:6px 8px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>'
+      +'<input '+dis+' type="number" min="0" step="0.01" data-id="'+payEsc(r.emp.id)+'" data-pay="rate" value="'+(+r.emp.rate||0)+'" onchange="payEdit(this)" style="width:90px;padding:6px 8px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>'
+      +'<button class="btn" type="button" onclick="payArchive(\''+payEsc(r.emp.id)+'\', true)">Archive</button>'
+      +'</div></div>'
+      +'<div style="overflow-x:auto;margin-top:8px;"><table style="width:100%;border-collapse:collapse;font-size:13px;"><tr style="color:var(--td);text-align:left;"><th>Day</th><th>In</th><th>Out</th><th>Brk</th><th>Hrs</th><th>On</th></tr>';
+    r.math.days.forEach(function(day, i){
+      var cell = (r.emp.days && r.emp.days[day.key]) || { in:'', out:'', brk:0 };
+      var on = !!(cell.in && cell.out);
+      html += '<tr><td>'+dayNames[i]+' '+payLabel(day.date)+'</td>'
+        +'<td><input '+dis+' type="time" data-id="'+payEsc(r.emp.id)+'" data-day="'+day.key+'" data-pay="in" value="'+payEsc(cell.in||'')+'" onchange="payEdit(this)" style="padding:4px;border-radius:6px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/></td>'
+        +'<td><input '+dis+' type="time" data-id="'+payEsc(r.emp.id)+'" data-day="'+day.key+'" data-pay="out" value="'+payEsc(cell.out||'')+'" onchange="payEdit(this)" style="padding:4px;border-radius:6px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/></td>'
+        +'<td><input '+dis+' type="number" min="0" step="1" data-id="'+payEsc(r.emp.id)+'" data-day="'+day.key+'" data-pay="brk" value="'+(+cell.brk||0)+'" onchange="payEdit(this)" style="width:70px;padding:4px;border-radius:6px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/></td>'
+        +'<td>'+ (day.hours? day.hours.toFixed(2)+'h' : '—') +'</td>'
+        +'<td>'+(on?'✓':'')+'</td></tr>';
+    });
+    var note = (r.emp.notes && r.emp.notes[st.view]) || '';
+    html += '</table></div>'
+      +'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:13px;">'
+      +'<input '+dis+' placeholder="Week notes" data-id="'+payEsc(r.emp.id)+'" data-day="'+st.view+'" data-pay="note" value="'+payEsc(note)+'" onchange="payEdit(this)" style="flex:1;min-width:180px;padding:6px 8px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>'
+      +'<span>Net '+r.math.reg.toFixed(2)+'h</span><span>Break '+(r.math.breakMin? (r.math.breakMin/60).toFixed(2)+'h':'—')+'</span><span>OT '+hrs(r.math.ot)+'</span><span style="font-weight:800;">This week '+money(r.math.pay)+'</span>'
+      +'</div></div>';
+  });
+  html += '<div style="background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:12px;">'
+    +'<button class="btn" type="button" onclick="payToggleArchived()">Archived staff ('+archived.length+') '+(st.showArchived?'▾':'▸')+'</button>';
+  if(st.showArchived){
+    html += archived.map(function(e){
+      return '<div style="display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--bdr);">'
+        +'<span>'+payEsc(e.name)+' · '+payEsc(e.role||'')+'</span>'
+        +'<span><button class="btn" type="button" onclick="payArchive(\''+payEsc(e.id)+'\', false)">Restore</button> '
+        +'<button class="btn" type="button" onclick="payDelete(\''+payEsc(e.id)+'\')">Delete</button></span></div>';
+    }).join('') || '<div style="color:var(--td);margin-top:8px;">No archived staff.</div>';
+  }
+  html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">'
+    +'<input id="pay-new-name" placeholder="Employee name" style="padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>'
+    +'<input id="pay-new-role" placeholder="Part-time" style="width:120px;padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>'
+    +'<input id="pay-new-rate" type="number" min="0" step="0.01" placeholder="18" style="width:90px;padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>'
+    +'<button class="btn btn-c" type="button" onclick="payAddEmployee()">+ Add employee</button>'
+    +'</div></div>';
+  html += '<div style="background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:12px;">'
+    +'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">'
+    +'<div><div style="font-weight:800;">Weekly payroll summary</div>'
+    +'<div style="color:var(--td);font-size:12px;">Pay period: '+payLabel(monday)+' – '+payLabel(friday)+' · Payday: '+payLabel(friday)+'</div></div>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;">'
+    +'<button class="btn" type="button" onclick="payDownload(\'xls\')">Download Excel</button>'
+    +'<button class="btn" type="button" onclick="paySendNotices()">Send wage notices</button>'
+    +'<button class="btn" type="button" onclick="payShareCsv()">Share CSV</button>'
+    +'</div></div>'
+    +'<div style="overflow-x:auto;margin-top:8px;"><table style="width:100%;border-collapse:collapse;font-size:13px;">'
+    +'<tr style="color:var(--td);text-align:left;"><th>Employee</th><th>Role</th><th>Rate</th><th>Reg hrs</th><th>Break</th><th>OT (1.5×)</th><th>Total pay</th></tr>'
+    + rows.map(function(r){
+        return '<tr><td>'+payEsc(r.emp.name)+'</td><td>'+payEsc(r.emp.role||'')+'</td><td>'+money(r.math.rate)+'/hr</td><td>'+r.math.reg.toFixed(2)+'h</td><td>'+(r.math.breakMin? (r.math.breakMin/60).toFixed(2)+'h':'—')+'</td><td>'+hrs(r.math.ot)+'</td><td>'+money(r.math.pay)+'</td></tr>';
+      }).join('')
+    +'</table></div>'
+    +'<div style="margin-top:8px;font-size:12px;color:var(--td);">Overtime: more than 8 hours in a day or 40 hours in a week is billed at 1.5×. Break minutes are deducted before that calculation.</div>'
+    +'<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px;"><span>Employees '+rows.length+'</span><span>Net hours '+(sumReg+sumOt).toFixed(2)+'</span><span>Break '+(sumBrk? (sumBrk/60).toFixed(2)+'h':'—')+'</span><span>OT hours '+sumOt.toFixed(2)+'</span><b>'+money(sumPay)+'</b></div>'
+    +'</div>';
+  html += payMonthBlock(monday);
+  host.innerHTML = html;
+}
+function payMonthCost(year, month){
+  var st = payLoad();
+  var start = new Date(year, month, 1);
+  var end = new Date(year, month+1, 0);
+  var cursor = payMonday(start);
+  if(payAddDays(cursor, 6) < start) cursor = payAddDays(cursor, 7);
+  var total = 0;
+  var guard = 0;
+  while(cursor<=end && guard<8){
+    st.employees.forEach(function(e){
+      if(e.archived) return;
+      total += payWeekMath(e, cursor).pay;
+    });
+    cursor = payAddDays(cursor, 7);
+    guard++;
+  }
+  return total;
+}
+function payMonthBlock(monday){
+  var st = payLoad();
+  var monthIso = st.month || payIso(monday).slice(0,7);
+  var parts = monthIso.split('-');
+  var start = new Date(+parts[0], (+parts[1]||1)-1, 1);
+  var end = new Date(start.getFullYear(), start.getMonth()+1, 0);
+  var cursor = payMonday(start);
+  if(payAddDays(cursor, 6) < start) cursor = payAddDays(cursor, 7);
+  var weeks = '';
+  var guard = 0;
+  var monthPay = 0, monthHrs = 0, monthOt = 0;
+  while(cursor<=end && guard<8){
+    var pay = 0, hrs = 0, ot = 0;
+    st.employees.forEach(function(e){
+      if(e.archived) return;
+      var math = payWeekMath(e, cursor);
+      pay += math.pay; hrs += math.reg + math.ot; ot += math.ot;
+    });
+    monthPay += pay; monthHrs += hrs; monthOt += ot;
+    weeks += '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--bdr);"><span>'+payLabel(cursor)+' – '+payLabel(payAddDays(cursor,6))+'</span><span>'+hrs.toFixed(1)+'h</span><b>$'+pay.toFixed(2)+'</b></div>';
+    cursor = payAddDays(cursor, 7); guard++;
+  }
+  var thisWeek = payRows(monday).reduce(function(s,r){ return s+r.math.pay; }, 0);
+  return '<div style="background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:12px;">'
+    +'<div style="display:flex;justify-content:space-between;align-items:center;"><div style="font-weight:800;">'+start.toLocaleDateString(undefined,{month:'long', year:'numeric'})+'</div>'
+    +'<div><button class="btn" type="button" onclick="payMonthShift(-1)">‹</button> <button class="btn" type="button" onclick="payMonthShift(1)">›</button></div></div>'
+    + weeks
+    +'<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;"><b>Month total '+('$'+monthPay.toFixed(2))+'</b><span>This week $'+thisWeek.toFixed(2)+'</span><span>Net hrs '+monthHrs.toFixed(2)+'</span><span>OT hrs '+monthOt.toFixed(2)+'</span><span>Staff '+st.employees.filter(function(e){return !e.archived;}).length+'</span></div>'
+    +'</div>';
+}
 function updatePackerBar(){
   var onlinePackers=packers.filter(function(p){return p.online;});
   var barDiv=document.getElementById('current-packer-bar');
@@ -6343,8 +6689,15 @@ function renderCpSelectorBar(){
 
 function setLoginMsg(msg,col){
   var el=document.getElementById('login-msg');
-  el.textContent=msg||'Point scanner at your packer ID card and scan';
-  el.style.color=col||'var(--td)';
+  if(el){
+    el.textContent=msg||'Point scanner at your packer ID card and scan';
+    el.style.color=col||'var(--td)';
+  }
+  var pay=document.getElementById('payroll-scan-msg');
+  if(pay){
+    pay.textContent=msg||'';
+    pay.style.color=col||'var(--td)';
+  }
 }
 
 function focusScan(){ var f=document.getElementById('scan-in'); if(f) f.focus(); }
@@ -15787,7 +16140,7 @@ window._appInitFn = async function(){try{
   renderAssignPanel();
   renderQuickLoginBtns();
   showLoginOrPack();
-  gv('import');
+  gv(wantsPayrollStation() ? 'payroll' : 'import');
   devLoad();
   // 3. Restore last PDF batch from IndexedDB (renders thumbnails in background)
   await idbRestoreBatch();
