@@ -1047,7 +1047,6 @@ body.station-mode #pack-left{font-size:120px;}
     <button class="tab" data-view="manager" onclick="gv('manager')" data-i18n="nav_packers">Packers</button>
     <button class="tab" data-view="pack" onclick="gv('pack')" data-i18n="nav_pack">Pack Station</button>
     <button class="tab" data-view="exceptions" onclick="gv('exceptions')" data-i18n="nav_exceptions">Exceptions</button>
-    <button class="tab" data-view="payroll" onclick="gv('payroll')">Payroll</button>
     <button class="tab" id="external-tab" data-view="external" onclick="gv('external')" style="display:none;">External Orders <span id="external-badge" style="display:none;margin-left:4px;background:#f59e0b;color:#111;border-radius:8px;padding:0 6px;font-size:10px;"></span></button>
     <div class="more-wrap">
       <button class="tab" id="more-tab" data-view="more" type="button" onclick="gv('more')" data-i18n="nav_more">More</button>
@@ -1060,7 +1059,7 @@ body.station-mode #pack-left{font-size:120px;}
     <div style="font-size:18px;font-weight:700;margin-bottom:4px;">More</div>
     <button class="more-link" id="external-more" type="button" onclick="gv('external')" style="display:none;">External Orders<span>Paid orders sent in by a store or ERP</span></button>
     <button class="more-link" type="button" onclick="gv('dash')">Dashboard<span>Today's orders, packers, and carriers</span></button>
-    <button class="more-link" type="button" onclick="gv('payroll')">Payroll<span>Badge scan to clock in and clock out</span></button>
+    <button class="more-link" id="payroll-more" type="button" onclick="gv('payroll')">Payroll<span>Wages. A manager badge is required.</span></button>
     <button class="more-link" type="button" onclick="gv('locations')">Locations<span>Bins, SKUs, and learned pairs</span></button>
     <button class="more-link" type="button" onclick="gv('receiving')">Receiving<span>Stock that just came in</span></button>
     <button class="more-link" type="button" onclick="gv('returns')">Returns<span>Packages coming back</span></button>
@@ -1447,7 +1446,14 @@ body.station-mode #pack-left{font-size:120px;}
 
   <!-- ══ PAYROLL ══ -->
   <div id="view-payroll" class="view" style="display:flex;flex-direction:column;overflow-y:auto;">
-    <div style="padding:16px 18px;display:flex;flex-direction:column;gap:14px;">
+    <div id="payroll-lock" style="padding:28px 18px;max-width:520px;">
+      <div style="font-size:10px;letter-spacing:3px;color:var(--cy);">PAYROLL</div>
+      <div style="font-size:22px;font-weight:800;margin:6px 0;">This page is locked</div>
+      <div style="font-size:13px;color:var(--td);line-height:1.45;margin-bottom:14px;">Scan a manager badge to open wages. A packer badge does not work. The page locks again when you leave it.</div>
+      <input id="payroll-lock-scan" placeholder="Scan manager badge…" autocomplete="off" onkeydown="if(event.key==='Enter'){ payUnlockScan(this); }" style="width:100%;padding:14px 12px;font-size:18px;border-radius:8px;background:var(--bg);border:1px solid var(--cy);color:var(--tx);font-family:inherit;"/>
+      <div id="payroll-lock-msg" style="min-height:22px;margin-top:10px;font-size:14px;font-weight:700;color:var(--rd);"></div>
+    </div>
+    <div id="payroll-private" style="display:none;padding:16px 18px;flex-direction:column;gap:14px;">
 
       <div id="payroll-clock" style="border:1px solid var(--cy);border-radius:12px;padding:16px;background:var(--sur);">
         <div style="font-size:10px;letter-spacing:3px;color:var(--cy);">PAYROLL · payroll.wareplatform.com</div>
@@ -1757,6 +1763,16 @@ function applyPlanUIGating(){
 }
 
 function gv(name){
+  if(name==='payroll' && window._tenantRole==='packer') name = 'more';
+  if(name!=='payroll'){
+    window._payUnlocked = false;
+    var payBody = document.getElementById('payroll-body');
+    if(payBody) payBody.innerHTML = '';
+    var payPriv = document.getElementById('payroll-private');
+    if(payPriv) payPriv.style.display = 'none';
+    var payLock = document.getElementById('payroll-lock');
+    if(payLock) payLock.style.display = 'block';
+  }
   var neededFeature = VIEW_FEATURE_MAP[name];
   if(neededFeature && !planAllows(neededFeature)){
     showUpgradePrompt(neededFeature);
@@ -1773,17 +1789,13 @@ function gv(name){
   if(name==='devpanel'){ devRender(); }
   document.querySelectorAll('.tab').forEach(function(b){ if(b.dataset.view===name) b.classList.add('on'); });
   var moreTab = document.getElementById('more-tab');
-  if(moreTab && {dash:1,locations:1,receiving:1,returns:1,vehicle:1,fba:1,more:1,external:1}[name]) moreTab.classList.add('on');
+  if(moreTab && {dash:1,locations:1,receiving:1,returns:1,vehicle:1,fba:1,more:1,external:1,payroll:1}[name]) moreTab.classList.add('on');
   var moreMenu = document.getElementById('more-menu');
   if(moreMenu) moreMenu.style.display = 'none';
   if(name==='manager'){ renderManagerPanel(); renderPackerPanel(); renderAssignPanel(); }
   if(name==='pack')   { if(window.apiLoadOrders) window.apiLoadOrders(true); renderPackRemaining(); renderQueue(); renderActive(); showLoginOrPack(); renderReplacementSheet(); if(typeof renderPairTable==='function') renderPairTable(); setTimeout(function(){var el=document.getElementById('login-scan-in');if(el)el.focus();},100); }
   if(name==='dash')   renderDash();
-  if(name==='payroll'){
-    renderPayrollApp();
-    if(typeof payPull==='function') payPull();
-    setTimeout(function(){ var el=document.getElementById('payroll-scan'); if(el) el.focus(); }, 80);
-  }
+  if(name==='payroll') renderPayrollGate();
   if(name==='returns'){ renderReturnsList(); renderReturnsStats(); returnsPopulateLocationList(); setTimeout(function(){var el=document.getElementById('return-scan-in');if(el)el.focus();},100); }
   if(name==='fba'){ fbaPopulateSubmittedBy(); renderFbaLog(); renderFbaStats(); fbaReprintLoad(); fbaReprintRender(); fbaGridLoad(); }
   if((name==='returns' || name==='receiving' || name==='vehicle' || name==='fba') && !document.getElementById('view-'+name)){
@@ -6343,7 +6355,47 @@ function payMergeEmployees(localList, serverList){
   });
   return out;
 }
+function payIsUnlocked(){
+  return window._payUnlocked === true;
+}
+window.payIsUnlocked = payIsUnlocked;
+function renderPayrollGate(){
+  var locked = !payIsUnlocked();
+  var lock = document.getElementById('payroll-lock');
+  var priv = document.getElementById('payroll-private');
+  if(lock) lock.style.display = locked ? 'block' : 'none';
+  if(priv) priv.style.display = locked ? 'none' : 'flex';
+  if(locked){
+    var body = document.getElementById('payroll-body');
+    if(body) body.innerHTML = '';
+    setTimeout(function(){ var el=document.getElementById('payroll-lock-scan'); if(el) el.focus(); }, 60);
+    return;
+  }
+  renderPayrollApp();
+  if(typeof payPull==='function') payPull();
+  setTimeout(function(){ var el=document.getElementById('payroll-scan'); if(el) el.focus(); }, 80);
+}
+function payUnlockScan(input){
+  var id = String((input && input.value) || '').trim().toUpperCase();
+  if(input) input.value = '';
+  var msg = document.getElementById('payroll-lock-msg');
+  var mgr = (managers||[]).find(function(m){ return String(m.id||'').trim().toUpperCase()===id; });
+  if(!mgr){
+    if(msg) msg.textContent = id ? 'That badge cannot open payroll.' : 'Scan a manager badge.';
+    return;
+  }
+  window._payUnlocked = true;
+  if(msg) msg.textContent = '';
+  renderPayrollGate();
+}
+function payLockPayroll(){
+  window._payUnlocked = false;
+  var body = document.getElementById('payroll-body');
+  if(body) body.innerHTML = '';
+  renderPayrollGate();
+}
 function payPull(){
+  if(!payIsUnlocked() || window._tenantRole === 'packer') return Promise.resolve();
   if(typeof window.warehubApi!=='function' || !window._clerkToken) return Promise.resolve();
   return window.warehubApi('GET', '/api/payroll').then(function(res){
     if(!res || res.error){ _paySyncNote = 'Could not load payroll from the account'; return; }
@@ -6362,7 +6414,7 @@ function payPull(){
     var extra = JSON.stringify(merged)!==JSON.stringify(server);
     _paySyncNote = 'Saved on the account';
     if(extra) paySchedulePush();
-    if(document.getElementById('view-payroll') && document.getElementById('view-payroll').classList.contains('on')) renderPayrollApp();
+    if(payIsUnlocked() && document.getElementById('view-payroll') && document.getElementById('view-payroll').classList.contains('on')) renderPayrollApp();
   }).catch(function(){ _paySyncNote = 'Could not load payroll from the account'; });
 }
 window.payPull = payPull;
@@ -6414,7 +6466,7 @@ function payApplyPunch(packer, clockingIn){
     else emp.days[key].out = '';
   } else emp.days[key].out = hm;
   paySave(st);
-  if(document.getElementById('view-payroll') && document.getElementById('view-payroll').classList.contains('on')) renderPayrollApp();
+  if(payIsUnlocked() && document.getElementById('view-payroll') && document.getElementById('view-payroll').classList.contains('on')) renderPayrollApp();
 }
 function payShiftWeek(delta){
   var st = payLoad();
@@ -6574,6 +6626,7 @@ function renderPayrollApp(){
     +'<button class="btn" type="button" onclick="payShiftWeek(-1)">← Prev</button>'
     +'<button class="btn" type="button" onclick="payPickWeek(payIso(payMonday(new Date())))">This week</button>'
     +'<input type="date" value="'+payIso(monday)+'" onchange="payPickWeek(this.value)" style="padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--bdr);color:var(--tx);font-family:inherit;"/>'
+    +'<button class="btn" type="button" onclick="payLockPayroll()">Lock</button>'
     +'<button class="btn" type="button" onclick="payShiftWeek(1)">Next →</button>'
     +'</div></div>';
   if(locked){
@@ -8059,6 +8112,8 @@ function userMenuPopulate(){
   if(me)   me.textContent = email;
   var teamBtn = document.getElementById('user-menu-team-btn');
   if(teamBtn) teamBtn.style.display = (window._tenantRole === 'owner') ? 'flex' : 'none';
+  var payrollMore = document.getElementById('payroll-more');
+  if(payrollMore) payrollMore.style.display = (window._tenantRole === 'packer') ? 'none' : '';
   var apiBtn = document.getElementById('user-menu-api-btn');
   if(apiBtn) apiBtn.style.display = (window._tenantRole === 'owner') ? 'flex' : 'none';
   if(typeof connectorsRender === 'function' && window._tenantRole === 'owner') connectorsRender();
@@ -17907,7 +17962,7 @@ function aiDoActions(actions){
     await window.apiLoadFba();
     await window.apiLoadSettings();
     if (typeof window.loadOwnerMail === 'function') window.loadOwnerMail();
-    if (typeof window.payPull === 'function') await window.payPull();
+    if (typeof window.payPull === 'function' && window.payIsUnlocked && window.payIsUnlocked()) await window.payPull();
     // Load AI insights last (non-blocking)
     insightsLoad().catch(function(e){ console.warn('[WH-AI] Insights load failed:', e.message); });
   };
