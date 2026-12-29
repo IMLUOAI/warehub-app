@@ -1781,6 +1781,7 @@ function gv(name){
   if(name==='dash')   renderDash();
   if(name==='payroll'){
     renderPayrollApp();
+    if(typeof payPull==='function') payPull();
     setTimeout(function(){ var el=document.getElementById('payroll-scan'); if(el) el.focus(); }, 80);
   }
   if(name==='returns'){ renderReturnsList(); renderReturnsStats(); returnsPopulateLocationList(); setTimeout(function(){var el=document.getElementById('return-scan-in');if(el)el.focus();},100); }
@@ -6249,7 +6250,7 @@ function payMonday(d){
 function payAddDays(d, n){ var x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate()+n); return x; }
 function payHm(d){ return payPad(d.getHours())+':'+payPad(d.getMinutes()); }
 function payLabel(d){ return d.toLocaleDateString(undefined, { month:'short', day:'numeric' }); }
-function payEsc(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&','<':'<','>':'>','"':'"'}[c]; }); }
+function payEsc(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
 function payBlank(){ return { employees:[], view:'', month:'', unlocked:{}, showArchived:false }; }
 function payLoad(){
   var st = payBlank();
@@ -6284,7 +6285,87 @@ function payLoad(){
   if(changed) paySave(st);
   return st;
 }
-function paySave(st){ try { localStorage.setItem(PAY_STORE, JSON.stringify(st)); } catch(e){} }
+var _payServerReady = false;
+var _paySyncNote = 'Not on the account yet';
+var _payPushTimer = null;
+function payCache(st){ try { localStorage.setItem(PAY_STORE, JSON.stringify(st)); } catch(e){} }
+function paySave(st){
+  payCache(st);
+  if(_payServerReady) paySchedulePush();
+}
+function paySchedulePush(){
+  clearTimeout(_payPushTimer);
+  _payPushTimer = setTimeout(function(){ payPush(); }, 500);
+}
+function payAccountBody(st){
+  return {
+    allowEmpty: true,
+    employees: (st.employees||[]).map(function(e){
+      return { id:e.id, name:e.name, role:e.role||'Part-time', rate:+e.rate||0, archived:!!e.archived, packerId:e.packerId||'', notes:e.notes||{}, days:e.days||{} };
+    })
+  };
+}
+function payPush(){
+  if(typeof window.warehubApi!=='function' || !window._clerkToken){
+    _paySyncNote = 'Sign in to save payroll on the account';
+    return Promise.resolve();
+  }
+  var st = payBlank();
+  try { st = Object.assign(payBlank(), JSON.parse(localStorage.getItem(PAY_STORE)||'null')||{}); } catch(e){}
+  return window.warehubApi('PUT', '/api/payroll', payAccountBody(st)).then(function(res){
+    if(res && !res.error) _paySyncNote = 'Saved on the account';
+    else _paySyncNote = 'Could not save payroll on the account';
+    if(document.getElementById('payroll-sync')) document.getElementById('payroll-sync').textContent = _paySyncNote;
+  }).catch(function(){
+    _paySyncNote = 'Could not save payroll on the account';
+  });
+}
+function payMergeEmployees(localList, serverList){
+  var out = (serverList||[]).map(function(e){ return JSON.parse(JSON.stringify(e)); });
+  (localList||[]).forEach(function(local){
+    if(!local || !local.id) return;
+    var hit = out.find(function(e){
+      return e.id===local.id || (local.packerId && e.packerId===local.packerId) || String(e.name||'').toLowerCase()===String(local.name||'').toLowerCase();
+    });
+    if(!hit){ out.push(JSON.parse(JSON.stringify(local))); return; }
+    if(!hit.days) hit.days = {};
+    Object.keys(local.days||{}).forEach(function(k){
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(k)) return;
+      var src = local.days[k]||{};
+      if(!hit.days[k]) hit.days[k] = { in:'', out:'', brk:0 };
+      if(!hit.days[k].in && src.in) hit.days[k].in = src.in;
+      if(!hit.days[k].out && src.out) hit.days[k].out = src.out;
+      if(!(+hit.days[k].brk) && +src.brk) hit.days[k].brk = +src.brk;
+    });
+    if(!hit.notes) hit.notes = {};
+    Object.keys(local.notes||{}).forEach(function(k){ if(!hit.notes[k] && local.notes[k]) hit.notes[k] = local.notes[k]; });
+    if(!hit.rate && local.rate) hit.rate = local.rate;
+  });
+  return out;
+}
+function payPull(){
+  if(typeof window.warehubApi!=='function' || !window._clerkToken) return Promise.resolve();
+  return window.warehubApi('GET', '/api/payroll').then(function(res){
+    if(!res || res.error){ _paySyncNote = 'Could not load payroll from the account'; return; }
+    var st = payBlank();
+    try { st = Object.assign(payBlank(), JSON.parse(localStorage.getItem(PAY_STORE)||'null')||{}); } catch(e){}
+    var server = Array.isArray(res.employees) ? res.employees : [];
+    _payServerReady = true;
+    if(!server.length){
+      _paySyncNote = (st.employees||[]).length ? 'Saving this browser’s payroll onto the account' : 'Saved on the account';
+      if((st.employees||[]).length) return payPush();
+      return;
+    }
+    var merged = payMergeEmployees(st.employees, server);
+    st.employees = merged;
+    payCache(st);
+    var extra = JSON.stringify(merged)!==JSON.stringify(server);
+    _paySyncNote = 'Saved on the account';
+    if(extra) paySchedulePush();
+    if(document.getElementById('view-payroll') && document.getElementById('view-payroll').classList.contains('on')) renderPayrollApp();
+  }).catch(function(){ _paySyncNote = 'Could not load payroll from the account'; });
+}
+window.payPull = payPull;
 function payMinutes(hm){
   var m = /^(\d{1,2}):(\d{2})/.exec(String(hm||'').trim());
   if(!m) return null;
@@ -6328,8 +6409,10 @@ function payApplyPunch(packer, clockingIn){
   var key = payIso(new Date());
   if(!emp.days[key]) emp.days[key] = { in:'', out:'', brk:0 };
   var hm = payHm(new Date());
-  if(clockingIn){ if(!emp.days[key].in) emp.days[key].in = hm; }
-  else emp.days[key].out = hm;
+  if(clockingIn){
+    if(!emp.days[key].in) emp.days[key].in = hm;
+    else emp.days[key].out = '';
+  } else emp.days[key].out = hm;
   paySave(st);
   if(document.getElementById('view-payroll') && document.getElementById('view-payroll').classList.contains('on')) renderPayrollApp();
 }
@@ -6445,6 +6528,23 @@ function payMonthShift(delta){
   st.month = d.getFullYear()+'-'+payPad(d.getMonth()+1);
   paySave(st); renderPayrollApp();
 }
+function payBarGraph(items, color){
+  if(!items.length) return '<div style="color:var(--td);margin-top:10px;">Nothing to chart yet.</div>';
+  var max = 0;
+  items.forEach(function(it){ if(it.value>max) max = it.value; });
+  if(max<=0) max = 1;
+  return '<div style="display:flex;align-items:flex-end;gap:8px;height:168px;margin-top:12px;overflow-x:auto;">'
+    + items.map(function(it){
+        var h = Math.max(4, Math.round((it.value/max)*120));
+        var name = payEsc(it.label);
+        return '<div style="flex:1;min-width:52px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;">'
+          +'<div style="font-size:11px;font-weight:700;margin-bottom:4px;text-align:center;">'+payEsc(it.top)+'</div>'
+          +'<div title="'+name+'" style="width:100%;max-width:42px;height:'+h+'px;background:'+color+';border-radius:6px 6px 0 0;"></div>'
+          +'<div style="font-size:11px;color:var(--td);margin-top:6px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:72px;">'+name+'</div>'
+          +'</div>';
+      }).join('')
+    +'</div>';
+}
 function renderPayrollApp(){
   var host = document.getElementById('payroll-body');
   if(!host) return;
@@ -6468,7 +6568,8 @@ function renderPayrollApp(){
   var html = '';
   html += '<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-end;">'
     +'<div><div style="font-size:22px;font-weight:800;">Payroll</div>'
-    +'<div style="color:var(--td);margin-top:4px;">Pay period: '+payLabel(monday)+' – '+payLabel(sunday)+' · Payday: '+friday.toLocaleDateString(undefined,{weekday:'long'})+' '+payLabel(friday)+'</div></div>'
+    +'<div style="color:var(--td);margin-top:4px;">Pay period: '+payLabel(monday)+' – '+payLabel(sunday)+' · Payday: '+friday.toLocaleDateString(undefined,{weekday:'long'})+' '+payLabel(friday)+'</div>'
+    +'<div id="payroll-sync" style="font-size:12px;color:var(--cy);margin-top:4px;">'+payEsc(_paySyncNote)+'</div></div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">'
     +'<button class="btn" type="button" onclick="payShiftWeek(-1)">← Prev</button>'
     +'<button class="btn" type="button" onclick="payPickWeek(payIso(payMonday(new Date())))">This week</button>'
@@ -6482,14 +6583,19 @@ function renderPayrollApp(){
   var cursorDate = payParse(monthCursor+'-01');
   html += '<div style="background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:14px;">'
     +'<div style="display:flex;justify-content:space-between;align-items:center;"><div style="font-size:12px;letter-spacing:1px;color:var(--td);">LABOR COST — LAST 6 MONTHS</div>'
-    +'<div><button class="btn" type="button" onclick="payMonthShift(-1)">‹</button> <button class="btn" type="button" onclick="payMonthShift(1)">›</button></div></div>'
-    +'<div style="display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:10px;">';
+    +'<div><button class="btn" type="button" onclick="payMonthShift(-1)">‹</button> <button class="btn" type="button" onclick="payMonthShift(1)">›</button></div></div>';
+  var monthBars = [];
   for(var m=5;m>=0;m--){
     var md = new Date(cursorDate.getFullYear(), cursorDate.getMonth()-m, 1);
     var cost = payMonthCost(md.getFullYear(), md.getMonth());
-    html += '<div><div style="font-size:11px;color:var(--td);">'+md.toLocaleDateString(undefined,{month:'short'})+'</div><div style="font-weight:800;">'+money(cost)+'</div></div>';
+    monthBars.push({ label: md.toLocaleDateString(undefined,{month:'short'}), value: cost, top: money(cost) });
   }
-  html += '</div></div>';
+  html += payBarGraph(monthBars, 'var(--cy)')
+    +'</div>';
+  html += '<div style="background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:14px;">'
+    +'<div style="font-size:12px;letter-spacing:1px;color:var(--td);">THIS WEEK · PAY BY PERSON</div>'
+    + payBarGraph(rows.map(function(r){ return { label:r.emp.name, value:r.math.pay, top:money(r.math.pay) }; }), 'var(--gn)')
+    +'</div>';
   rows.forEach(function(r){
     html += '<div style="background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:12px;">'
       +'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">'
@@ -17801,6 +17907,7 @@ function aiDoActions(actions){
     await window.apiLoadFba();
     await window.apiLoadSettings();
     if (typeof window.loadOwnerMail === 'function') window.loadOwnerMail();
+    if (typeof window.payPull === 'function') await window.payPull();
     // Load AI insights last (non-blocking)
     insightsLoad().catch(function(e){ console.warn('[WH-AI] Insights load failed:', e.message); });
   };
