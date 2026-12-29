@@ -1447,6 +1447,7 @@ body.station-mode #pack-left{font-size:120px;}
   <!-- ══ PAYROLL ══ -->
   <div id="view-payroll" class="view" style="display:flex;flex-direction:column;overflow-y:auto;">
     <div id="payroll-lock" style="padding:28px 18px;max-width:520px;">
+      <div id="payroll-company-lock" style="font-size:13px;letter-spacing:1px;color:var(--cy);font-weight:700;"></div>
       <div style="font-size:10px;letter-spacing:3px;color:var(--cy);">PAYROLL</div>
       <div style="font-size:22px;font-weight:800;margin:6px 0;">This page is locked</div>
       <div style="font-size:13px;color:var(--td);line-height:1.45;margin-bottom:14px;">Scan a manager badge to open wages. A packer badge does not work. The page locks again when you leave it.</div>
@@ -6352,6 +6353,10 @@ function payMergeEmployees(localList, serverList){
     if(!hit.notes) hit.notes = {};
     Object.keys(local.notes||{}).forEach(function(k){ if(!hit.notes[k] && local.notes[k]) hit.notes[k] = local.notes[k]; });
     if(!hit.rate && local.rate) hit.rate = local.rate;
+    if(local.receipts){
+      if(!hit.receipts) hit.receipts = {};
+      Object.keys(local.receipts).forEach(function(k){ if(!hit.receipts[k]) hit.receipts[k] = local.receipts[k]; });
+    }
   });
   return out;
 }
@@ -6364,6 +6369,8 @@ function renderPayrollGate(){
   var lock = document.getElementById('payroll-lock');
   var priv = document.getElementById('payroll-private');
   if(lock) lock.style.display = locked ? 'block' : 'none';
+  var companyLock = document.getElementById('payroll-company-lock');
+  if(companyLock) companyLock.textContent = payCompanyName() || 'Company name is not set';
   if(priv) priv.style.display = locked ? 'none' : 'flex';
   if(locked){
     var body = document.getElementById('payroll-body');
@@ -6385,6 +6392,7 @@ function payUnlockScan(input){
     return;
   }
   window._payUnlocked = true;
+  window._payPaidBy = mgr.name || '';
   if(msg) msg.textContent = '';
   renderPayrollGate();
 }
@@ -6404,20 +6412,161 @@ function payPull(){
     var server = Array.isArray(res.employees) ? res.employees : [];
     _payServerReady = true;
     if(!server.length){
+      payAttachReceipts(st, res.receipts);
+      payCache(st);
       _paySyncNote = (st.employees||[]).length ? 'Saving this browser’s payroll onto the account' : 'Saved on the account';
       if((st.employees||[]).length) return payPush();
+      if(payIsUnlocked() && document.getElementById('view-payroll') && document.getElementById('view-payroll').classList.contains('on')) renderPayrollApp();
       return;
     }
     var merged = payMergeEmployees(st.employees, server);
     st.employees = merged;
     payCache(st);
-    var extra = JSON.stringify(merged)!==JSON.stringify(server);
+    var extra = JSON.stringify(payStripReceipts(merged))!==JSON.stringify(payStripReceipts(server));
+    payAttachReceipts(st, res.receipts);
+    payCache(st);
+    (st.employees||[]).forEach(function(emp){
+      Object.keys(emp.receipts||{}).forEach(function(week){
+        var known = (res.receipts||[]).some(function(r){ return r.employeeId===emp.id && r.week===week; });
+        if(!known) payPushReceipt(emp.id, week, emp.receipts[week]);
+      });
+    });
     _paySyncNote = 'Saved on the account';
     if(extra) paySchedulePush();
     if(payIsUnlocked() && document.getElementById('view-payroll') && document.getElementById('view-payroll').classList.contains('on')) renderPayrollApp();
   }).catch(function(){ _paySyncNote = 'Could not load payroll from the account'; });
 }
 window.payPull = payPull;
+function payStripReceipts(list){
+  return (list||[]).map(function(e){ var copy = Object.assign({}, e); delete copy.receipts; return copy; });
+}
+function payAttachReceipts(st, list){
+  (list||[]).forEach(function(r){
+    if(!r || !r.employeeId || !r.week) return;
+    var emp = (st.employees||[]).find(function(e){ return e.id===r.employeeId; });
+    if(!emp) return;
+    if(!emp.receipts) emp.receipts = {};
+    emp.receipts[r.week] = { amount:+r.amount||0, signedAt:r.signedAt||'', signedName:r.signedName||emp.name, paidBy:r.paidBy||'', signature:r.signature||'' };
+  });
+}
+function payPushReceipt(empId, week, rec){
+  if(!rec || !rec.signature || typeof window.warehubApi!=='function' || !window._clerkToken) return Promise.resolve();
+  return window.warehubApi('PUT', '/api/payroll/receipt', {
+    employeeId: empId, week: week, amount: rec.amount, signedAt: rec.signedAt,
+    signedName: rec.signedName, paidBy: rec.paidBy, signature: rec.signature
+  }).catch(function(){ _paySyncNote = 'Could not save the signature on the account'; });
+}
+function payPadPoint(e, c){
+  var r = c.getBoundingClientRect();
+  return { x:(e.clientX-r.left)*(c.width/r.width), y:(e.clientY-r.top)*(c.height/r.height) };
+}
+function payPadDown(e){
+  var c = e.currentTarget;
+  c.setPointerCapture && c.setPointerCapture(e.pointerId);
+  var ctx = c.getContext('2d');
+  var p = payPadPoint(e, c);
+  c._draw = true;
+  c.dataset.ink = '1';
+  ctx.strokeStyle = '#111';
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(p.x, p.y);
+  c._last = p;
+  e.preventDefault();
+}
+function payPadMove(e){
+  var c = e.currentTarget;
+  if(!c._draw) return;
+  var ctx = c.getContext('2d');
+  var p = payPadPoint(e, c);
+  ctx.lineTo(p.x, p.y);
+  ctx.stroke();
+  if(c._last){
+    var dx = p.x - c._last.x, dy = p.y - c._last.y;
+    c._len = (c._len || 0) + Math.sqrt(dx*dx + dy*dy);
+  }
+  c._last = p;
+  if(c._len > 70) c.dataset.ink = '1';
+  e.preventDefault();
+}
+function payPadUp(e){ if(e.currentTarget) e.currentTarget._draw = false; }
+function payClearPad(key){
+  var c = document.getElementById('pay-sign-'+key);
+  if(!c) return;
+  c.getContext('2d').clearRect(0, 0, c.width, c.height);
+  c._len = 0;
+  delete c.dataset.ink;
+}
+function paySaveReceipt(key){
+  var empId = decodeURIComponent(key);
+  var c = document.getElementById('pay-sign-'+key);
+  if(!c || !(c._len > 70)){ alert('Sign by hand on the line. A typed name is not a signature.'); return; }
+  var st = payLoad();
+  var emp = (st.employees||[]).find(function(e){ return e.id===empId; });
+  if(!emp) return;
+  var monday = payParse(st.view);
+  var math = payWeekMath(emp, monday);
+  var sheet = document.createElement('canvas');
+  sheet.width = c.width; sheet.height = c.height;
+  var g = sheet.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0,0,sheet.width,sheet.height);
+  g.drawImage(c,0,0);
+  var sig = sheet.toDataURL('image/png');
+  if(sig.length > 140000){ alert('That signature is too big. Clear it and sign smaller.'); return; }
+  if(!emp.receipts) emp.receipts = {};
+  var rec = { amount: Math.round(math.pay*100)/100, signedAt: new Date().toISOString(), signedName: emp.name, paidBy: window._payPaidBy||'', signature: sig };
+  emp.receipts[st.view] = rec;
+  payCache(st);
+  payPushReceipt(emp.id, st.view, rec);
+  renderPayrollApp();
+}
+function payPrintReceipt(key){
+  var empId = decodeURIComponent(key);
+  var st = payLoad();
+  var emp = (st.employees||[]).find(function(e){ return e.id===empId; });
+  if(!emp) return;
+  var monday = payParse(st.view);
+  var friday = payAddDays(monday, 4);
+  var math = payWeekMath(emp, monday);
+  var rec = (emp.receipts && emp.receipts[st.view]) || null;
+  var amount = rec ? rec.amount : math.pay;
+  var when = rec && rec.signedAt ? new Date(rec.signedAt).toLocaleString() : 'Not signed';
+  var company = payCompanyName();
+  var html = '<!doctype html><html><head><title>Cash pay '+payEsc(emp.name)+'</title>'
+    +'<style>body{font-family:Arial,sans-serif;color:#111;padding:28px;max-width:720px;} h1{font-size:22px;margin:0 0 4px;} table{width:100%;border-collapse:collapse;margin:14px 0;} td{padding:6px 0;border-bottom:1px solid #ddd;} td:last-child{text-align:right;font-weight:700;} .note{margin-top:16px;line-height:1.45;} img{height:90px;}</style></head><body>'
+    +'<h1>'+payEsc(company || 'Cash pay receipt')+'</h1><div>Cash pay receipt · Payday '+payLabel(friday)+' · Friday</div>'
+    +'<table>'+(company?'<tr><td>Company</td><td>'+payEsc(company)+'</td></tr>':'')+'<tr><td>Employee</td><td>'+payEsc(emp.name)+'</td></tr>'
+    +'<tr><td>Role</td><td>'+payEsc(emp.role||'')+'</td></tr>'
+    +'<tr><td>Pay period</td><td>'+payLabel(monday)+' – '+payLabel(friday)+'</td></tr>'
+    +'<tr><td>Rate</td><td>$'+(+math.rate||0).toFixed(2)+'/hr</td></tr>'
+    +'<tr><td>Regular hours</td><td>'+math.reg.toFixed(2)+'</td></tr>'
+    +'<tr><td>Overtime hours</td><td>'+math.ot.toFixed(2)+'</td></tr>'
+    +'<tr><td>Cash received</td><td>$'+amount.toFixed(2)+'</td></tr>'
+    +'<tr><td>Paid by</td><td>'+payEsc((rec&&rec.paidBy)||window._payPaidBy||'')+'</td></tr>'
+    +'<tr><td>Signed</td><td>'+payEsc(when)+'</td></tr></table>'
+    +'<div class="note">I received this cash in full for the hours on this form. This pay is cash. It is not a bank deposit.</div>'
+    +(rec&&rec.signature ? '<div style="margin-top:12px;">Signature<br><img src="'+rec.signature+'"></div>' : '<div style="margin-top:28px;">Signature _______________________________</div>')
+    +'</body></html>';
+  var frame = document.createElement('iframe');
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+  document.body.appendChild(frame);
+  var doc = frame.contentWindow.document;
+  doc.open(); doc.write(html); doc.close();
+  setTimeout(function(){ frame.contentWindow.focus(); frame.contentWindow.print(); setTimeout(function(){ frame.remove(); }, 800); }, 200);
+}
+function payCompanyName(){
+  var ci = window._companyInfo || {};
+  if(!String(ci.name||'').trim() && typeof readScopedCompany==='function'){
+    var saved = readScopedCompany();
+    if(saved && saved.name){
+      window._companyInfo = Object.assign({ name:'', address:'', phone:'', logo:'' }, window._companyInfo||{}, saved);
+      ci = window._companyInfo;
+    }
+  }
+  return String(ci.name||'').trim();
+}
 function payMinutes(hm){
   var m = /^(\d{1,2}):(\d{2})/.exec(String(hm||'').trim());
   if(!m) return null;
@@ -6535,9 +6684,10 @@ function payRows(monday){
   });
 }
 function payCsv(monday){
-  var lines = ['Employee,Role,Rate,Reg Hrs,Break Min,OT Hrs,Total Pay'];
+  var lines = ['Employee,Role,Rate,Reg Hrs,Break Min,OT Hrs,Total Pay,Cash receipt,Signed at'];
   payRows(monday).forEach(function(r){
-    lines.push([r.emp.name, r.emp.role, r.math.rate.toFixed(2), r.math.reg.toFixed(2), r.math.breakMin, r.math.ot.toFixed(2), r.math.pay.toFixed(2)].map(function(v){
+    var rec = r.emp.receipts && r.emp.receipts[payIso(monday)];
+    lines.push([r.emp.name, r.emp.role, r.math.rate.toFixed(2), r.math.reg.toFixed(2), r.math.breakMin, r.math.ot.toFixed(2), r.math.pay.toFixed(2), rec?'signed':'not signed', rec&&rec.signedAt?rec.signedAt:''].map(function(v){
       return '"'+String(v).replace(/"/g,'""')+'"';
     }).join(','));
   });
@@ -6617,9 +6767,11 @@ function renderPayrollApp(){
   rows.forEach(function(r){ sumPay += r.math.pay; sumReg += r.math.reg; sumOt += r.math.ot; sumBrk += r.math.breakMin; });
   function money(n){ return '$'+n.toFixed(2); }
   function hrs(n){ return n ? n.toFixed(2)+'h' : '—'; }
+  var company = payCompanyName();
   var html = '';
   html += '<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-end;">'
-    +'<div><div style="font-size:22px;font-weight:800;">Payroll</div>'
+    +'<div><div style="font-size:13px;letter-spacing:1px;color:var(--cy);font-weight:700;">'+payEsc(company || 'Company name is not set')+'</div>'
+    +'<div style="font-size:22px;font-weight:800;">Payroll</div>'
     +'<div style="color:var(--td);margin-top:4px;">Pay period: '+payLabel(monday)+' – '+payLabel(sunday)+' · Payday: '+friday.toLocaleDateString(undefined,{weekday:'long'})+' '+payLabel(friday)+'</div>'
     +'<div id="payroll-sync" style="font-size:12px;color:var(--cy);margin-top:4px;">'+payEsc(_paySyncNote)+'</div></div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">'
@@ -6694,7 +6846,8 @@ function renderPayrollApp(){
     +'</div></div>';
   html += '<div style="background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:12px;">'
     +'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">'
-    +'<div><div style="font-weight:800;">Weekly payroll summary</div>'
+    +'<div><div style="font-size:13px;letter-spacing:1px;color:var(--cy);font-weight:700;">'+payEsc(payCompanyName() || 'Company name is not set')+'</div>'
+    +'<div style="font-weight:800;">Weekly payroll summary</div>'
     +'<div style="color:var(--td);font-size:12px;">Pay period: '+payLabel(monday)+' – '+payLabel(friday)+' · Payday: '+payLabel(friday)+'</div></div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;">'
     +'<button class="btn" type="button" onclick="payDownload(\'xls\')">Download Excel</button>'
@@ -6702,16 +6855,42 @@ function renderPayrollApp(){
     +'<button class="btn" type="button" onclick="payShareCsv()">Share CSV</button>'
     +'</div></div>'
     +'<div style="overflow-x:auto;margin-top:8px;"><table style="width:100%;border-collapse:collapse;font-size:13px;">'
-    +'<tr style="color:var(--td);text-align:left;"><th>Employee</th><th>Role</th><th>Rate</th><th>Reg hrs</th><th>Break</th><th>OT (1.5×)</th><th>Total pay</th></tr>'
+    +'<tr style="color:var(--td);text-align:left;"><th>Employee</th><th>Role</th><th>Rate</th><th>Reg hrs</th><th>Break</th><th>OT (1.5×)</th><th>Total pay</th><th>Cash</th></tr>'
     + rows.map(function(r){
-        return '<tr><td>'+payEsc(r.emp.name)+'</td><td>'+payEsc(r.emp.role||'')+'</td><td>'+money(r.math.rate)+'/hr</td><td>'+r.math.reg.toFixed(2)+'h</td><td>'+(r.math.breakMin? (r.math.breakMin/60).toFixed(2)+'h':'—')+'</td><td>'+hrs(r.math.ot)+'</td><td>'+money(r.math.pay)+'</td></tr>';
+        var signed = r.emp.receipts && r.emp.receipts[st.view];
+        return '<tr><td>'+payEsc(r.emp.name)+'</td><td>'+payEsc(r.emp.role||'')+'</td><td>'+money(r.math.rate)+'/hr</td><td>'+r.math.reg.toFixed(2)+'h</td><td>'+(r.math.breakMin? (r.math.breakMin/60).toFixed(2)+'h':'—')+'</td><td>'+hrs(r.math.ot)+'</td><td>'+money(r.math.pay)+'</td><td>'+(signed?'Signed':'Not signed')+'</td></tr>';
       }).join('')
     +'</table></div>'
+    +'<div style="margin-top:14px;font-weight:800;">Friday cash pay</div>'
+    +'<div style="font-size:12px;color:var(--td);margin:4px 0 10px;">'+payEsc(payCompanyName() || 'Company name is not set')+'. Each packer signs by hand when the cash is handed over. A typed name is not accepted.</div>'
+    + rows.map(function(r){ return payReceiptCard(r, st.view, monday, friday, locked); }).join('')
     +'<div style="margin-top:8px;font-size:12px;color:var(--td);">Overtime: more than 8 hours in a day or 40 hours in a week is billed at 1.5×. Break minutes are deducted before that calculation.</div>'
     +'<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px;"><span>Employees '+rows.length+'</span><span>Net hours '+(sumReg+sumOt).toFixed(2)+'</span><span>Break '+(sumBrk? (sumBrk/60).toFixed(2)+'h':'—')+'</span><span>OT hours '+sumOt.toFixed(2)+'</span><b>'+money(sumPay)+'</b></div>'
     +'</div>';
   html += payMonthBlock(monday);
   host.innerHTML = html;
+}
+function payReceiptCard(r, week, monday, friday, locked){
+  var rec = r.emp.receipts && r.emp.receipts[week];
+  var company = payCompanyName();
+  var changed = rec && Math.abs((+rec.amount||0) - r.math.pay) > 0.009;
+  var key = encodeURIComponent(r.emp.id);
+  var html = '<div style="border:1px solid var(--bdr);border-radius:10px;padding:12px;margin-top:8px;background:var(--bg);">'
+    +'<div style="font-size:12px;letter-spacing:1px;color:var(--cy);font-weight:700;">'+payEsc(company || 'Company name is not set')+'</div>'
+    +'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:4px;"><b>'+payEsc(r.emp.name)+'</b><span>'+(rec?'Cash signed':'Waiting for signature')+'</span></div>'
+    +'<div style="font-size:13px;line-height:1.5;margin-top:6px;">Pay period '+payLabel(monday)+' – '+payLabel(friday)+'<br>Rate $'+(+r.math.rate||0).toFixed(2)+'/hr · Regular '+r.math.reg.toFixed(2)+'h · OT '+r.math.ot.toFixed(2)+'h<br><b>Cash $'+(rec? (+rec.amount||0).toFixed(2) : r.math.pay.toFixed(2))+'</b></div>'
+    +'<div style="font-size:12px;color:var(--td);margin-top:6px;">I received this cash in full for these hours. This pay is cash, not a bank deposit.</div>';
+  if(changed) html += '<div style="color:var(--am);font-size:12px;margin-top:6px;">Hours changed after the signature. The signed cash amount stays $'+(+rec.amount).toFixed(2)+'.</div>';
+  if(rec && rec.signature){
+    html += '<img alt="Signature" src="'+rec.signature+'" style="display:block;margin-top:8px;height:70px;background:#fff;border-radius:6px;">'
+      +'<div style="font-size:12px;color:var(--td);margin-top:4px;">Signed '+payEsc(new Date(rec.signedAt).toLocaleString())+(rec.paidBy?' · Paid by '+payEsc(rec.paidBy):'')+'</div>'
+      +'<button class="btn" type="button" style="margin-top:8px;" onclick="payPrintReceipt(\''+key+'\')">Print this form</button>';
+  } else if(!locked){
+    html += '<div style="font-size:11px;letter-spacing:1px;color:var(--td);margin-top:8px;">HANDWRITTEN SIGNATURE ONLY</div>'
+      +'<canvas id="pay-sign-'+key+'" width="520" height="140" style="width:100%;max-width:520px;height:140px;margin-top:4px;background:#fff;border-radius:8px;touch-action:none;" onpointerdown="payPadDown(event)" onpointermove="payPadMove(event)" onpointerup="payPadUp(event)" onpointerleave="payPadUp(event)"></canvas>'
+      +'<div style="display:flex;gap:8px;margin-top:8px;"><button class="btn btn-c" type="button" onclick="paySaveReceipt(\''+key+'\')">Sign — cash received</button><button class="btn" type="button" onclick="payClearPad(\''+key+'\')">Clear</button></div>';
+  }
+  return html+'</div>';
 }
 function payMonthCost(year, month){
   var st = payLoad();
