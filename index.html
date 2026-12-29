@@ -3701,6 +3701,7 @@ async function idbRestoreBatch(){
       if(orderWorkDay(o)===yday && o.status!=='done' && o.status!=='oos') o.carried = true;
     });
     applyPackedToday(orders);
+    try { renderPackRemaining(); renderQueue(); } catch(e){}
     pm('✓ Restored '+meta.length+' order(s) from last session. Re-rendering thumbnails…');
     if(pdfAb) renderThumbnailsFromPdf(pdfAb, meta).catch(function(e){ console.warn('[idbRestore]', e); });
   }catch(e){ console.warn('[idbRestoreBatch]', e); }
