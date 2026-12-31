@@ -18973,6 +18973,40 @@ try {
   }
 } catch(e){}
 </script>
+<style>
+  #holiday-page .hol-card { border: 1px solid #e63946 !important; }
+  #hol-kicker { color: #ff8fa3 !important; }
+  #holiday-page button {
+    background: linear-gradient(135deg, #e63946, #ff7b54) !important;
+    color: #fff !important;
+    border: none !important;
+    cursor: pointer;
+    position: relative;
+    z-index: 2;
+    pointer-events: auto !important;
+  }
+  #holiday-page .hol-spark { pointer-events: none !important; }
+</style>
+<script>
+  window.closeHolidayPage = function () {
+    var page = document.getElementById('holiday-page');
+    if (page) page.style.display = 'none';
+    try { sessionStorage.setItem('warehub-holiday-dismissed', '1'); } catch (e) {}
+  };
+  window.openHolidayPage = function () {
+    var page = document.getElementById('holiday-page');
+    if (page) page.style.display = '';
+  };
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') window.closeHolidayPage();
+  });
+  try {
+    if (sessionStorage.getItem('warehub-holiday-dismissed') === '1') {
+      var p = document.getElementById('holiday-page');
+      if (p) p.style.display = 'none';
+    }
+  } catch (e) {}
+</script>
 
 </body>
 </html>
